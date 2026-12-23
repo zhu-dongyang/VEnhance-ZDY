@@ -40,9 +40,9 @@ env:
   MODEL_SET: ${{ github.event.inputs.model_set || 'core' }}
   SIGNING_MODE: ${{ github.event.inputs.signing_mode || 'unsigned' }}
   SCHEME: VEnhance-ZDY
-  # 固定 tag 的滚动 Release：README 里的下载链接永远指向这个 tag 下的同名资产
+  # 固定的滚动 Release：README 的一键下载链接始终指向该 Release 中最新的带版本号 IPA
+  # （资产名 VEnhance-ZDY-v<major>.<minor>.<patch>.ipa，发布时自动递增并从 release 中移除旧 IPA）
   RELEASE_TAG: latest-build
-  RELEASE_ASSET: VEnhance-ZDY.ipa
 
 permissions:
   contents: write
@@ -75,6 +75,39 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
+
+      - name: Compute next IPA version (auto-increment)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSETS_FILE=$(mktemp)
+          if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > "$ASSETS_FILE" 2>/dev/null; then
+            echo "Existing assets in $RELEASE_TAG:"; cat "$ASSETS_FILE"
+          else
+            echo "Release $RELEASE_TAG not found yet; starting at v1.0.0"
+            : > "$ASSETS_FILE"
+          fi
+          VERSION=$(python3 - "$ASSETS_FILE" <<'PY'
+          import re, sys
+          from pathlib import Path
+          versions = []
+          for name in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+              m = re.fullmatch(r"VEnhance-ZDY-v(\d+)\.(\d+)\.(\d+)\.ipa", name.strip())
+              if m:
+                  versions.append(tuple(int(x) for x in m.groups()))
+          if versions:
+              major, minor, patch = max(versions)
+              print(f"{major}.{minor}.{patch + 1}")
+          else:
+              print("1.0.0")
+          PY
+          )
+          BUILD="$GITHUB_RUN_NUMBER"
+          echo "IPA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "IPA_BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "IPA_ASSET=VEnhance-ZDY-v${VERSION}.ipa" >> "$GITHUB_ENV"
+          echo "Next IPA: VEnhance-ZDY-v${VERSION}.ipa (build ${BUILD})"
 
       - name: Import signing certificate (optional)
         if: env.SIGNING_MODE == 'certificate'
@@ -109,11 +142,14 @@ jobs:
               -sdk iphoneos -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
               CODE_SIGN_STYLE=Manual \
               PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+              MARKETING_VERSION="$IPA_VERSION" CURRENT_PROJECT_VERSION="$IPA_BUILD" \
               clean archive
           else
             xcodebuild -scheme "$SCHEME" -configuration Release \
               -sdk iphoneos -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
-              CODE_SIGNING_ALLOWED=NO clean archive
+              CODE_SIGNING_ALLOWED=NO \
+              MARKETING_VERSION="$IPA_VERSION" CURRENT_PROJECT_VERSION="$IPA_BUILD" \
+              clean archive
           fi
 
       - name: Export IPA
@@ -134,20 +170,22 @@ jobs:
             mkdir -p "$RUNNER_TEMP/export/Payload"
             cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
             cd "$RUNNER_TEMP/export"
-            zip -qry "$SCHEME.ipa" Payload
-            ls -lh "$SCHEME.ipa"
+            zip -qry "$IPA_ASSET" Payload
+            ls -lh "$IPA_ASSET"
           else
             xcodebuild -exportArchive \
               -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
               -exportPath "$RUNNER_TEMP/export" \
               -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+            mv -f "$RUNNER_TEMP/export/$SCHEME.ipa" "$RUNNER_TEMP/export/$IPA_ASSET"
           fi
+          test -f "$RUNNER_TEMP/export/$IPA_ASSET" || { echo "IPA not produced: $IPA_ASSET"; exit 1; }
           ls -lh "$RUNNER_TEMP/export"
 
       - name: Verify IPA contents (models + licenses)
         run: |
-          IPA="$RUNNER_TEMP/export/VEnhance-ZDY.ipa"
-          test -f "$IPA" || { echo "IPA not produced"; exit 1; }
+          IPA="$RUNNER_TEMP/export/$IPA_ASSET"
+          test -f "$IPA" || { echo "IPA not produced: $IPA_ASSET"; exit 1; }
           unzip -l "$IPA" > ipa_contents.txt
           echo "--- Model files in IPA ---"
           grep -E '\.bin|\.param|\.glsl' ipa_contents.txt | head -40
@@ -160,22 +198,24 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: VEnhance-ZDY-${{ env.MODEL_SET }}-${{ env.SIGNING_MODE }}
-          path: ${{ runner.temp }}/export/VEnhance-ZDY.ipa
+          path: ${{ runner.temp }}/export/${{ env.IPA_ASSET }}
           if-no-files-found: error
 
-      - name: Publish rolling release (click-to-download IPA)
-        # 仅把推荐配置（core + unsigned）发布到固定 tag 的 Release，
-        # 这样 README 里的下载链接始终指向最新可用的 IPA。
+      - name: Publish rolling release (versioned click-to-download IPA)
+        # 仅把推荐配置（core + unsigned）发布到固定 tag 的 Release：
+        # 资产名带自动递增的版本号（如 VEnhance-ZDY-v1.0.0.ipa），旧版本 IPA 会被移除；
+        # 同时把 README / docs 里的一键下载链接更新到新文件名。
         if: success() && env.SIGNING_MODE == 'unsigned' && env.MODEL_SET == 'core'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          IPA="$RUNNER_TEMP/export/$SCHEME.ipa"
-          test -f "$IPA" || { echo "IPA not produced"; exit 1; }
-          # 导出的文件名本来就是 VEnhance-ZDY.ipa，与 RELEASE_ASSET 保持一致，
-          # 这样 releases/download/<tag>/VEnhance-ZDY.ipa 永远可直接点击下载。
-          test "$(basename "$IPA")" = "$RELEASE_ASSET" || cp "$IPA" "$RUNNER_TEMP/export/$RELEASE_ASSET"
+          set -euo pipefail
+          IPA="$RUNNER_TEMP/export/$IPA_ASSET"
+          test -f "$IPA" || { echo "IPA not produced: $IPA_ASSET"; exit 1; }
+          echo "Publishing $IPA_ASSET (version v$IPA_VERSION, build $IPA_BUILD)"
           NOTES="App: VEnhance ZDY / com.venhance.zdy.app
+          Version: v${IPA_VERSION} (build ${IPA_BUILD})
+          File: ${IPA_ASSET}
           Bundle: core 模型集 / unsigned（供全能签重签名）
           Size: ${IPA_SIZE_MB} MiB
           Commit: ${GITHUB_SHA}
@@ -183,13 +223,36 @@ jobs:
 
           下载后请用全能签等工具重签名，再安装到 iPhone。详见 README 与 docs/构建与安装说明.md。"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/export/$RELEASE_ASSET" --clobber
-            gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest
+            gh release upload "$RELEASE_TAG" "$IPA" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "VEnhance ZDY · v${IPA_VERSION}（core / unsigned）" \
+              --notes "$NOTES" \
+              --latest
           else
-            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/export/$RELEASE_ASSET" \
+            gh release create "$RELEASE_TAG" "$IPA" \
               --target "$GITHUB_SHA" \
-              --title "VEnhance ZDY · 最新构建 IPA（core / unsigned）" \
+              --title "VEnhance ZDY · v${IPA_VERSION}（core / unsigned）" \
               --notes "$NOTES" \
               --latest
           fi
-          echo "Download URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}"
+
+          # 同步 README / docs 中的一键下载链接到新的版本化文件名。
+          # 用 GITHUB_TOKEN 推送不会再次触发 Actions，不会形成循环构建。
+          python3 Tools/update_release_links.py --asset "$IPA_ASSET" --version "$IPA_VERSION"
+          if ! git diff --quiet -- README.md "docs/构建与安装说明.md"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md "docs/构建与安装说明.md"
+            git commit -m "Update IPA download link to ${IPA_ASSET} [skip ci]"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
+            git push origin "HEAD:${GITHUB_REF_NAME:-main}"
+          fi
+
+          # 只保留最新一份 IPA：删除 Release 中除本次之外的所有 .ipa 资产。
+          for OLD in $(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name'); do
+            if [ "$OLD" != "$IPA_ASSET" ] && [[ "$OLD" == *.ipa ]]; then
+              echo "Removing old IPA asset: $OLD"
+              echo y | gh release delete-asset "$RELEASE_TAG" "$OLD"
+            fi
+          done
+          echo "Download URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${IPA_ASSET}"
