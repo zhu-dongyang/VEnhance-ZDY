@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var vm: MainViewModel
+    @EnvironmentObject var auth: AuthorizationService
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showProcessing = false
     @State private var showExport = false
 
@@ -41,6 +43,11 @@ struct ContentView: View {
             Button("确定", role: .cancel) {}
         } message: {
             Text(vm.errorMessage ?? "")
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await auth.refresh() }
+            }
         }
     }
 }

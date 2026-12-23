@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import AVKit
 import UniformTypeIdentifiers
+import UIKit
 
 struct VideoFileTransferable: Transferable {
     let url: URL
@@ -21,17 +22,20 @@ struct VideoFileTransferable: Transferable {
 
 struct HomeView: View {
     @EnvironmentObject var vm: MainViewModel
+    @EnvironmentObject var auth: AuthorizationService
     @Binding var showProcessing: Bool
     @Binding var showExport: Bool
     @State private var showFileImporter = false
     @State private var showPhotoPicker = false
     @State private var photoItem: PhotosPickerItem?
+    @State private var copiedDeviceCode = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    whitelistSection
                     importSection
                     if let info = vm.selectedVideo {
                         previewSection(info: info)
@@ -86,7 +90,7 @@ struct HomeView: View {
                 VStack(alignment: .leading) {
                     Text("本地 AI 视频增强")
                         .font(.title2.bold())
-                    Text("100% 离线 · Metal GPU 推理 · 不上传任何视频")
+                    Text("本地 Metal GPU 推理 · 仅白名单校验联网 · 不上传视频")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -103,6 +107,109 @@ struct HomeView: View {
         }
         .padding(16)
         .background(cardBackground, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var whitelistSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: auth.isAuthorized ? "checkmark.seal.fill" : "lock.shield")
+                    .foregroundStyle(auth.isAuthorized ? .green : .orange)
+                Text("设备授权")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    Task { await auth.refresh() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if auth.isRefreshing {
+                            ProgressView().scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text(auth.isRefreshing ? "校验中" : "刷新授权")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.cyan)
+                }
+                .buttonStyle(.plain)
+                .disabled(auth.isRefreshing)
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设备码（发给管理员加入白名单）")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(auth.deviceCode)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                }
+                Spacer(minLength: 6)
+                Button {
+                    UIPasteboard.general.string = auth.deviceCode
+                    copiedDeviceCode = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copiedDeviceCode = false
+                    }
+                } label: {
+                    Label(copiedDeviceCode ? "已复制" : "复制",
+                          systemImage: copiedDeviceCode ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(copiedDeviceCode ? .green : .cyan)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+            .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+
+            switch auth.status {
+            case .checking:
+                statusLine(text: "正在校验白名单…", color: .secondary)
+            case .authorized:
+                statusLine(text: auth.statusText, color: .green)
+            case .denied(let reason):
+                VStack(alignment: .leading, spacing: 6) {
+                    statusLine(text: reason, color: .orange)
+                    Text("请把上方设备码发给管理员：网页端编辑仓库根目录的 whitelist.json，将设备码填入 devices[].id 并提交，再点「刷新授权」即可生效。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Link(destination: AuthorizationService.whitelistEditURL) {
+                        Label("打开白名单文件（管理员）", systemImage: "safari")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.cyan)
+                    }
+                }
+            case .unavailable(let reason):
+                statusLine(text: reason, color: .orange)
+            }
+
+            if let synced = auth.lastSyncedAt {
+                Text("最近校验：\(synced.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func statusLine(text: String, color: Color) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+                .padding(.top, 5)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var importSection: some View {
@@ -262,8 +369,8 @@ struct HomeView: View {
             showProcessing = true
         } label: {
             HStack {
-                Image(systemName: "play.circle.fill")
-                Text("开始处理")
+                Image(systemName: auth.isAuthorized ? "play.circle.fill" : "lock.fill")
+                Text(auth.isAuthorized ? "开始处理" : "开始处理 · 需设备授权")
                     .font(.headline.bold())
             }
             .frame(maxWidth: .infinity)
@@ -274,7 +381,8 @@ struct HomeView: View {
             .foregroundStyle(.black)
         }
         .buttonStyle(.plain)
-        .disabled(!vm.vulkanAvailable || vm.isProcessing)
+        .disabled(!vm.vulkanAvailable || vm.isProcessing || !auth.isAuthorized)
+        .opacity(auth.isAuthorized ? 1 : 0.45)
     }
 
     private var cardBackground: Color {

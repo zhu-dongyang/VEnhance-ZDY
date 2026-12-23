@@ -35,6 +35,13 @@ on:
           - certificate
   push:
     branches: [main, master]
+    # 只改文档 / 白名单 / 本地工具的提交不需要重新编译与发版
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".workbuddy/**"
+      - "whitelist.json"
+      - "Tools/icon_source/**"
 
 env:
   MODEL_SET: ${{ github.event.inputs.model_set || 'core' }}
@@ -163,9 +170,10 @@ jobs:
           path: ${{ runner.temp }}/export/VEnhance-ZDY.ipa
           if-no-files-found: error
 
-      - name: Publish rolling release (click-to-download IPA)
-        # 仅把推荐配置（core + unsigned）发布到固定 tag 的 Release，
-        # 这样 README 里的下载链接始终指向最新可用的 IPA。
+      - name: Publish releases (rolling latest + immutable history)
+        # 仅把推荐配置（core + unsigned）发布到 Release：
+        # 1) 每个成功构建生成一个不可变的历史版本 Release（tag: build-YYYYMMDD-<run_number>）
+        # 2) 固定 tag `latest-build` 滚动覆盖为最新 IPA，README 下载链接始终可用
         if: success() && env.SIGNING_MODE == 'unsigned' && env.MODEL_SET == 'core'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -175,13 +183,35 @@ jobs:
           # 导出的文件名本来就是 VEnhance-ZDY.ipa，与 RELEASE_ASSET 保持一致，
           # 这样 releases/download/<tag>/VEnhance-ZDY.ipa 永远可直接点击下载。
           test "$(basename "$IPA")" = "$RELEASE_ASSET" || cp "$IPA" "$RUNNER_TEMP/export/$RELEASE_ASSET"
+
+          BUILD_DATE=$(date -u +%Y%m%d)
+          HISTORY_TAG="build-${BUILD_DATE}-${GITHUB_RUN_NUMBER}"
+          HISTORY_ASSET="VEnhance-ZDY-${HISTORY_TAG}.ipa"
+          cp "$IPA" "$RUNNER_TEMP/export/$HISTORY_ASSET"
+          IPA_SHA256=$(shasum -a 256 "$IPA" | awk '{print $1}')
+
           NOTES="App: VEnhance ZDY / com.venhance.zdy.app
+          Build: ${HISTORY_TAG}
           Bundle: core 模型集 / unsigned（供全能签重签名）
           Size: ${IPA_SIZE_MB} MiB
+          SHA-256: ${IPA_SHA256}
           Commit: ${GITHUB_SHA}
           Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
 
           下载后请用全能签等工具重签名，再安装到 iPhone。详见 README 与 docs/构建与安装说明.md。"
+
+          # 1) 历史版本：每个成功构建一个独立 Release，不覆盖、不删除
+          if gh release view "$HISTORY_TAG" >/dev/null 2>&1; then
+            gh release upload "$HISTORY_TAG" "$RUNNER_TEMP/export/$HISTORY_ASSET" --clobber
+          else
+            gh release create "$HISTORY_TAG" "$RUNNER_TEMP/export/$HISTORY_ASSET" \
+              --target "$GITHUB_SHA" \
+              --title "VEnhance ZDY · ${HISTORY_TAG}（core / unsigned）" \
+              --notes "$NOTES" \
+              --latest=false
+          fi
+
+          # 2) 滚动最新版：README 固定链接 / releases/latest 始终指向最新 IPA
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/export/$RELEASE_ASSET" --clobber
             gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest
@@ -192,4 +222,5 @@ jobs:
               --notes "$NOTES" \
               --latest
           fi
-          echo "Download URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}"
+          echo "Latest download: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}"
+          echo "History release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${HISTORY_TAG}"

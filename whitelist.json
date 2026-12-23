@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "enabled": true,
+  "updatedAt": "2026-12-23T17:00:00+08:00",
+  "message": "当前设备不在白名单中，请联系管理员添加设备码后刷新授权。",
+  "devices": [
+    {
+      "id": "REPLACE-WITH-DEVICE-CODE",
+      "note": "示例行：把 id 换成管理员收到的设备码（带不带横线都可以）；可复制本行添加多台设备；删除本行不影响使用",
+      "expiresAt": null
+    }
+  ]
+}
