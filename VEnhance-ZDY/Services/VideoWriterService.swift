@@ -9,13 +9,18 @@ final class VideoWriterService {
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let audioInput: AVAssetWriterInput?
     private var started = false
-    private var audioPassthroughFailed = false
+
+    private var audioFailed = false
+    private var pendingAudio: [CMSampleBuffer] = []
+    private var audioAppendedCount = 0
 
     let outputURL: URL
     let width: Int
     let height: Int
 
     var hasAudioInput: Bool { audioInput != nil }
+    /// 是否真的写入了至少一个音频采样（用于结果说明，避免误报“已保留原始音频”）。
+    var audioWasWritten: Bool { audioAppendedCount > 0 }
 
     init(outputURL: URL, width: Int, height: Int, transform: CGAffineTransform,
          hasAudio: Bool, audioFormatHint: CMFormatDescription?,
@@ -101,34 +106,64 @@ final class VideoWriterService {
     }
 
     func appendFrame(_ bgra: Data, at time: CMTime) -> Bool {
-        guard videoInput.isReadyForMoreMediaData,
-              bgra.count >= width * height * 4 else { return false }
+        guard bgra.count >= width * height * 4 else { return false }
+        // 离线写入时编码器可能短暂未就绪（尤其 4K 高码率），有界等待而不是立刻失败。
+        var waited = 0
+        while !videoInput.isReadyForMoreMediaData && waited < 400 && writer.status == .writing {
+            Thread.sleep(forTimeInterval: 0.005)
+            waited += 1
+        }
+        guard videoInput.isReadyForMoreMediaData else { return false }
         guard let pb = VideoWriterService.pixelBuffer(from: bgra, width: width, height: height) else {
             return false
         }
         return adaptor.append(pb, withPresentationTime: time)
     }
 
-    func appendAudio(_ buffers: [CMSampleBuffer]) {
-        guard let audioInput, audioPassthroughFailed == false else { return }
-        for buffer in buffers {
-            // 视频轨已写完，音频输入通常在短暂等待后就会 ready；
-            // 给有限的等待机会，避免直接丢弃整段音频。
-            var waited = 0
-            while !audioInput.isReadyForMoreMediaData && waited < 400
-                    && writer.status == .writing {
-                Thread.sleep(forTimeInterval: 0.005)
-                waited += 1
-            }
+    /// 画面处理过程中增量喂入音频：能写的立刻写，暂时写不进去的留在队列里，
+    /// 不会因为音频输入临时未就绪而丢掉整段音轨。
+    func enqueueAudio(_ buffers: [CMSampleBuffer]) {
+        guard audioInput != nil, !audioFailed else { return }
+        pendingAudio.append(contentsOf: buffers)
+        drainAudio(maxWaitMs: 0)
+    }
+
+    /// 全部画面写完后，把剩余音频写完（此时音频输入通常立即就绪）。
+    func flushAudio() {
+        guard audioInput != nil, !audioFailed else { return }
+        drainAudio(maxWaitMs: 8000)
+    }
+
+    private func drainAudio(maxWaitMs: Int) {
+        guard let audioInput, !audioFailed else { return }
+        var waited = 0
+        var index = 0
+        while index < pendingAudio.count {
+            guard writer.status == .writing else { break }
             guard audioInput.isReadyForMoreMediaData else {
-                audioPassthroughFailed = true
-                break
+                if waited >= maxWaitMs { break }
+                Thread.sleep(forTimeInterval: 0.005)
+                waited += 5
+                continue
             }
-            if !audioInput.append(buffer) {
-                audioPassthroughFailed = true
+            let buffer = pendingAudio[index]
+            let pts = CMSampleBufferGetPresentationTimeStamp(buffer)
+            if pts.isValid && pts < .zero {
+                // 会话从 0 开始，负时间戳（编码器 priming）样本直接跳过，避免 append 失败。
+                index += 1
+                continue
+            }
+            if audioInput.append(buffer) {
+                audioAppendedCount += 1
+                index += 1
+                waited = 0
+            } else {
+                audioFailed = true
                 break
             }
         }
+        if index > 0 { pendingAudio.removeFirst(index) }
+        if audioFailed { pendingAudio.removeAll() }
     }
 
     func finish() async throws {

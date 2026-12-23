@@ -4,11 +4,16 @@ import CoreMedia
 import CoreVideo
 
 final class VideoReaderService {
-    private let reader: AVAssetReader
+    // 视频与音频使用两个独立的 AVAssetReader：
+    // 同一个 AVAssetReader 上同时挂视频/音频输出时，若某个输出没有被及时消费，
+    // 其内部缓冲队列会被占满，reader 会停止推进（表现为只处理了前几秒、音轨被截断）。
+    // 拆成两个单输出 reader 后，两边互不影响。
+    private let videoReader: AVAssetReader
     private let videoOutput: AVAssetReaderTrackOutput
+    private let audioReader: AVAssetReader?
     private let audioOutput: AVAssetReaderTrackOutput?
-    private var started = false
-    private var finishedAudio = false
+    private var videoStarted = false
+    private var audioDrained = false
 
     let decodedWidth: Int
     let decodedHeight: Int
@@ -25,55 +30,87 @@ final class VideoReaderService {
                           userInfo: [NSLocalizedDescriptionKey: "找不到视频轨道"])
         }
         let size = videoTrack.naturalSize
-        decodedWidth = Int(size.width)
-        decodedHeight = Int(size.height)
+        decodedWidth = max(1, Int(size.width))
+        decodedHeight = max(1, Int(size.height))
         sourceTransform = videoTrack.preferredTransform
 
-        reader = try AVAssetReader(asset: asset)
+        // --- 视频：独立 reader，只挂视频输出 ---
+        videoReader = try AVAssetReader(asset: asset)
         let videoSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
         videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoSettings)
         videoOutput.alwaysCopiesSampleData = false
-        reader.add(videoOutput)
+        guard videoReader.canAdd(videoOutput) else {
+            throw NSError(domain: "VEnhance-ZDY", code: 202,
+                userInfo: [NSLocalizedDescriptionKey: "无法添加视频输出"])
+        }
+        videoReader.add(videoOutput)
 
-        if let audioTrack = asset.tracks(withMediaType: .audio).first {
+        // --- 音频：另一个独立 reader，压缩透传（outputSettings = nil） ---
+        if let audioTrack = asset.tracks(withMediaType: .audio).first,
+           let reader = try? AVAssetReader(asset: asset) {
+            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            if reader.canAdd(output) {
+                reader.add(output)
+                audioReader = reader
+                audioOutput = output
+            } else {
+                audioReader = nil
+                audioOutput = nil
+            }
             if let raw = audioTrack.formatDescriptions.first {
                 audioFormatHint = (raw as! CMFormatDescription)
             } else {
                 audioFormatHint = nil
             }
-            // Pass compressed audio through when possible.
-            audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
-            audioOutput?.alwaysCopiesSampleData = false
-            if let ao = audioOutput { reader.add(ao) }
         } else {
-            audioFormatHint = nil
+            audioReader = nil
             audioOutput = nil
+            audioFormatHint = nil
         }
     }
 
     func start() throws {
-        guard !started else { return }
-        guard reader.startReading() else {
-            throw reader.error ?? NSError(domain: "VEnhance-ZDY", code: 202,
-                userInfo: [NSLocalizedDescriptionKey: "AVAssetReader 启动失败"])
+        guard !videoStarted else { return }
+        guard videoReader.startReading() else {
+            throw videoReader.error ?? NSError(domain: "VEnhance-ZDY", code: 203,
+                userInfo: [NSLocalizedDescriptionKey: "视频读取器启动失败"])
         }
-        started = true
+        videoStarted = true
+        _ = audioReader?.startReading()
     }
 
-    func readNextBGRAFrame() -> Data? {
-        guard let sample = videoOutput.copyNextSampleBuffer(),
-              let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else {
+    /// 读取下一帧 BGRA。返回 nil 表示正常读到视频末尾；
+    /// 读取器失败时抛出带 AVFoundation 原因的错误，避免静默“提前完成”。
+    func readNextBGRAFrame() throws -> Data? {
+        guard let sample = videoOutput.copyNextSampleBuffer() else {
+            if videoReader.status == .failed {
+                throw videoReader.error ?? NSError(domain: "VEnhance-ZDY", code: 204,
+                    userInfo: [NSLocalizedDescriptionKey: "视频解码失败"])
+            }
+            if videoReader.status == .cancelled {
+                throw CancellationError()
+            }
             return nil
         }
-        return VideoReaderService.bgraData(from: pixelBuffer)
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else {
+            throw NSError(domain: "VEnhance-ZDY", code: 205,
+                userInfo: [NSLocalizedDescriptionKey: "解码帧缺少像素缓冲"])
+        }
+        guard let data = VideoReaderService.bgraData(from: pixelBuffer) else {
+            throw NSError(domain: "VEnhance-ZDY", code: 206,
+                userInfo: [NSLocalizedDescriptionKey: "解码帧像素读取失败"])
+        }
+        return data
     }
 
+    /// 一次读出整条压缩音轨（独立 reader，不会与视频读取互相阻塞）。
     func readAllAudioBuffers() -> [CMSampleBuffer] {
-        guard !finishedAudio, let audioOutput else { return [] }
-        finishedAudio = true
+        guard !audioDrained, let audioOutput else { return [] }
+        audioDrained = true
         var buffers: [CMSampleBuffer] = []
         while let sample = audioOutput.copyNextSampleBuffer() {
             buffers.append(sample)
@@ -82,7 +119,8 @@ final class VideoReaderService {
     }
 
     func cancel() {
-        reader.cancelReading()
+        videoReader.cancelReading()
+        audioReader?.cancelReading()
     }
 
     static func bgraData(from pixelBuffer: CVPixelBuffer) -> Data? {

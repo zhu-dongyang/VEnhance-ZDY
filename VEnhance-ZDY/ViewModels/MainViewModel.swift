@@ -122,8 +122,8 @@ final class MainViewModel: ObservableObject {
                     minMs: sorted.first ?? 0,
                     maxMs: sorted.last ?? 0,
                     iterations: iterations,
-                    inferenceCalls: 5,
-                    note: "每插值帧 5 次 flownet 推理；真实 GPU 计时",
+                    inferenceCalls: 1,
+                    note: "每插值帧 1 次 flownet 前向推理；真实 GPU 计时",
                     timestamp: Date()
                 ))
             }

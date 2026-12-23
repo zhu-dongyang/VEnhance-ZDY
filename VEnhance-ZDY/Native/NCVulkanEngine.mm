@@ -473,58 +473,19 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     cmd.submit_and_wait();
     cmd.reset();
 
-    // RIFE v4: 4 flow refinement passes + 1 final synthesis pass = 5 flownet calls.
-    ncnn::VkMat flows[4];
+    // RIFE v4.26 / v4.25-lite 的 flownet.param 是单次前向网络：
+    // 输入 in0 / in1（RGB float 0..1）与 in2（与画面同尺寸的 1 通道 timestep 常量图），
+    // 直接输出 out0；图中不存在 flow0..flow3 这些可提取的 blob（那套 5 次迭代只用于
+    // TTA 分支的其它模型版本）。这里单次提取 out0。
     int calls = 0;
-    for (int fi = 0; fi < 4; ++fi)
-    {
-        ncnn::Extractor ex = _net->create_extractor();
-        ctx.apply(ex);
-        if (ex.input("in0", in0Gpu) != 0 || ex.input("in1", in1Gpu) != 0 || ex.input("in2", tsGpu) != 0)
-        {
-            res.errorMessage = @"RIFE flownet 输入绑定失败";
-            return nil;
-        }
-        for (int k = 0; k < fi; ++k)
-        {
-            char blobName[16];
-            snprintf(blobName, sizeof(blobName), "flow%d", k);
-            if (ex.input(blobName, flows[k]) != 0)
-            {
-                res.errorMessage = @"RIFE flownet 反馈绑定失败";
-                return nil;
-            }
-        }
-        char outName[16];
-        snprintf(outName, sizeof(outName), "flow%d", fi);
-        if (ex.extract(outName, flows[fi], cmd) != 0)
-        {
-            res.errorMessage = [NSString stringWithFormat:@"RIFE flownet 提取 %s 失败", outName];
-            return nil;
-        }
-        cmd.submit_and_wait();
-        cmd.reset();
-        ++calls;
-    }
-
     ncnn::VkMat outPaddedGpu;
     {
         ncnn::Extractor ex = _net->create_extractor();
         ctx.apply(ex);
         if (ex.input("in0", in0Gpu) != 0 || ex.input("in1", in1Gpu) != 0 || ex.input("in2", tsGpu) != 0)
         {
-            res.errorMessage = @"RIFE 最终合成输入绑定失败";
+            res.errorMessage = @"RIFE 输入绑定失败";
             return nil;
-        }
-        for (int k = 0; k < 4; ++k)
-        {
-            char blobName[16];
-            snprintf(blobName, sizeof(blobName), "flow%d", k);
-            if (ex.input(blobName, flows[k]) != 0)
-            {
-                res.errorMessage = @"RIFE 最终合成 flow 绑定失败";
-                return nil;
-            }
         }
         if (ex.extract("out0", outPaddedGpu, cmd) != 0)
         {
@@ -536,6 +497,7 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
 
     ncnn::Mat outPadded = downloadRGB(outPaddedGpu, ctx, cmd);
     cmd.submit_and_wait();
+    cmd.reset();
 
     ncnn::Mat outRGB = cropRGB(outPadded, width, height);
     NSMutableData* outData = [NSMutableData dataWithLength:(NSUInteger)width * height * 4];

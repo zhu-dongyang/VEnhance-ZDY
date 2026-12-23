@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreMedia
 
 struct ProcessingStatus {
     var phase: String = "准备中"
@@ -114,7 +115,10 @@ final class ProcessingPipeline {
                 counters.gpuUsed = true
                 counters.backend = "Metal Compute (Anime4K-style MSL)"
             }
-            let time = CMTime(value: Int64(counters.outputFrames), timescale: outputTimescale)
+            // 输出时间线：第 n 帧位于 n / outputFPS 秒。
+            // outputTimescale = outputFPS × 1000，所以 value 必须按 1000 递增
+            // （之前写成 value = 帧序号，时间戳只前进 1/1000 帧，导致视频轨被压成几毫秒）。
+            let time = CMTime(value: Int64(counters.outputFrames) * 1000, timescale: outputTimescale)
             guard writer.appendFrame(finalData, at: time) else {
                 throw NSError(domain: "VEnhance-ZDY", code: 500,
                     userInfo: [NSLocalizedDescriptionKey: "视频编码写入失败"])
@@ -132,10 +136,25 @@ final class ProcessingPipeline {
 
         var previous: Data?
         var previousSR: Data?
+        var audioIndex = 0
+
+        // 画面推进时顺带把同一时间段的音频喂给写入器，保持音视频交错写入，
+        // 避免把所有音频积压到结尾一次性写入（长视频下内存/交错都不友好）。
+        func feedAudio(upToSeconds t: Double) {
+            guard !audioBuffers.isEmpty else { return }
+            var slice: [CMSampleBuffer] = []
+            while audioIndex < audioBuffers.count {
+                let pts = CMSampleBufferGetPresentationTimeStamp(audioBuffers[audioIndex]).seconds
+                if pts.isFinite && pts > t + 0.25 { break }
+                slice.append(audioBuffers[audioIndex])
+                audioIndex += 1
+            }
+            if !slice.isEmpty { writer.enqueueAudio(slice) }
+        }
 
         while true {
             try Task.checkCancellation()
-            guard let next = reader.readNextBGRAFrame() else { break }
+            guard let next = try reader.readNextBGRAFrame() else { break }
             counters.inputFrames += 1
 
             guard let prev = previous else {
@@ -235,11 +254,13 @@ final class ProcessingPipeline {
                 }
             }
 
+            feedAudio(upToSeconds: Double(counters.outputFrames) / max(outputFPS, 1))
+
             let sample = ThermalMonitor.sample()
             status.thermalText = sample.thermalText
             status.availableMemoryMB = sample.availableMemoryMB
             status.progress = estimatedOutputFrames > 0
-                ? Double(counters.outputFrames) / Double(estimatedOutputFrames) : 0
+                ? min(1.0, Double(counters.outputFrames) / Double(estimatedOutputFrames)) : 0
             await onUpdate(status)
 
             previous = next
@@ -263,7 +284,11 @@ final class ProcessingPipeline {
             }
         }
 
-        writer.appendAudio(audioBuffers)
+        if audioIndex < audioBuffers.count {
+            writer.enqueueAudio(Array(audioBuffers[audioIndex...]))
+            audioIndex = audioBuffers.count
+        }
+        writer.flushAudio()
         try await writer.finish()
         succeeded = true
         ModelManager.shared.saveCache()
@@ -284,7 +309,7 @@ final class ProcessingPipeline {
             backend: counters.backend,
             thermalText: finalSample.thermalText,
             fileSizeBytes: fileSize,
-            note: audioBuffers.isEmpty || !writer.hasAudioInput ? "无音频轨道或音频透传不可用" : "已保留原始音频"
+            note: audioBuffers.isEmpty || !writer.audioWasWritten ? "无音频轨道或音频透传不可用" : "已保留原始音频"
         )
     }
 }
