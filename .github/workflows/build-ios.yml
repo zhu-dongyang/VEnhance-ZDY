@@ -119,12 +119,17 @@ jobs:
             cp scripts/ExportOptions-unsigned.plist "$RUNNER_TEMP/ExportOptions.plist"
           fi
           if [ "$SIGNING_MODE" = "unsigned" ]; then
-            # ad-hoc signing produces an IPA that 全能签 can re-sign directly;
-            # do NOT pass CODE_SIGNING_ALLOWED=NO to -exportArchive.
-            xcodebuild -exportArchive \
-              -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
-              -exportPath "$RUNNER_TEMP/export" \
-              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+            # The archive was built with CODE_SIGNING_ALLOWED=NO, so it contains
+            # no Team ID. -exportArchive with method=ad-hoc fails with
+            # "No Team Found in Archive". Package the unsigned .app directly:
+            # an unsigned IPA is exactly what 全能签 expects for re-signing.
+            APP="$RUNNER_TEMP/VEnhance-ZDY.xcarchive/Products/Applications/$SCHEME.app"
+            test -d "$APP" || { echo "Archive app not found: $APP"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/export/Payload"
+            cp -R "$APP" "$RUNNER_TEMP/export/Payload/"
+            cd "$RUNNER_TEMP/export"
+            zip -qry "$SCHEME.ipa" Payload
+            ls -lh "$SCHEME.ipa"
           else
             xcodebuild -exportArchive \
               -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
