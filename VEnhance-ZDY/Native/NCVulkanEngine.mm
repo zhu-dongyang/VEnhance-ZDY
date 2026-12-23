@@ -270,7 +270,7 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
 + (NSString *)gpuDeviceName
 {
     const ncnn::VulkanDevice* dev = ncnn::get_gpu_device(0);
-    return dev ? [NSString stringWithUTF8String:dev->device_name()] : @"No Vulkan device";
+    return dev ? [NSString stringWithUTF8String:dev->info.device_name()] : @"No Vulkan device";
 }
 
 + (uint32_t)heapBudgetMB

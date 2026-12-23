@@ -2,7 +2,7 @@
 
 原生 Swift + Objective-C++ + Metal 实现，参考 Video2X 的开源算法与模型，但**不复制 Video2X 的 C++ 源码或 AGPL 资产**。所有视频处理在 iPhone 本地完成，不联网、不上传、不调用任何第三方 AI API。
 
-目标设备：iPhone 15 Pro / A17 Pro（iOS 17+）。
+目标设备：iPhone 15 Pro / A17 Pro（iOS 17+）。App 显示名 `VEnhance ZDY`，Bundle Identifier `com.venhance.zdy.app`；图标资源位于 `VEnhance-ZDY/Resources/Assets.xcassets/AppIcon.appiconset/`（可用 `Tools/build_appicon.py` 从源图重新生成）。
 
 ## 技术路线（GPU 优先）
 
@@ -52,7 +52,7 @@ python3 Tools/validate_project.py
 2. 在 Actions 中运行 **Build iOS IPA**，选择：
    - `model_set`: `core`（约 40–55 MiB IPA，最适合全能签）/ `balanced`（约 110–125 MiB）/ `all`（全量模型，约 600 MiB，不建议全能签）
    - `signing_mode`: `unsigned`（**推荐，直接供全能签重签名**）或 `certificate`（需在 Secrets 配置 `CERTIFICATE_P12_BASE64`、`CERTIFICATE_PASSWORD`、`PROVISIONING_PROFILE_BASE64`、`KEYCHAIN_PASSWORD`）
-3. 从 Artifacts 下载 IPA。Workflow 会自动校验包内是否包含所需模型、`ncnn.framework`、`glslang.framework`、`openmp.framework` 与 `Anime4K.metallib`。
+3. 从 Artifacts 下载 IPA。Workflow 会自动校验包内是否包含所需模型、主可执行文件、`Assets.car`（App 图标）与编译后的 Metal 库；`ncnn` / `glslang` / `openmp` / `MoltenVK` 为静态链接，不会单独出现在 `Frameworks/`。Runner 默认 `macos-15-intel`（可在 `runner_label` 输入中切换）。
 
 详细的全能签安装步骤见 `docs/构建与安装说明.md`。
 
