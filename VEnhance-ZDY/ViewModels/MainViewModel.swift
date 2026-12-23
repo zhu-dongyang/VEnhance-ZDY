@@ -156,7 +156,16 @@ final class MainViewModel: ObservableObject {
                 errorMessage = "超分基准失败: \(error.localizedDescription)"
             }
         }
-        coreMLReports = await CoreMLBenchmarkService().inspectAll()
+        if #available(iOS 17.4, *) {
+            coreMLReports = await CoreMLBenchmarkService().inspectAll()
+        } else {
+            coreMLReports = [CoreMLBenchmarkReport(
+                modelName: "Core ML", computeUnits: "—", placements: [],
+                allGPUOrANE: false, medianMs: nil,
+                note: "MLComputePlan 需要 iOS 17.4 或更高版本",
+                timestamp: Date()
+            )]
+        }
     }
 
     func saveToPhotos() async {

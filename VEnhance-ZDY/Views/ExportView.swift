@@ -40,7 +40,8 @@ struct ExportView: View {
                     } else {
                         Text("尚无导出结果")
                             .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, padding: 40)
+                            .frame(maxWidth: .infinity)
+                            .padding(40)
                     }
                 }
                 .padding()

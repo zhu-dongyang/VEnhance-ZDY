@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 
 struct VideoImportService {
     static func supportedContentTypes() -> [UTType] {
-        [.movie, .video, .mpeg4Movie, .quickTimeMovie, .avi, .mkv]
+        var types: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .avi]
+        if let mkv = UTType(filenameExtension: "mkv") { types.append(mkv) }
+        return types
     }
 
     static func temporaryCopy(of url: URL) throws -> URL {

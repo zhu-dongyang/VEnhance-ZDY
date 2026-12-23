@@ -3,6 +3,7 @@ import CoreML
 
 /// Inspects real Core ML compute placement via MLComputePlan (iOS 17+).
 /// Never infers GPU participation from configuration alone.
+@available(iOS 17.4, *)
 final class CoreMLBenchmarkService {
 
     private let units: [(MLComputeUnits, String)] = [
@@ -41,17 +42,12 @@ final class CoreMLBenchmarkService {
                         for op in main.block.operations {
                             guard let usage = plan.deviceUsage(for: op) else { continue }
                             let preferred = String(describing: usage.preferred)
-                            let supported: [String]
-                            if #available(iOS 17.4, *) {
-                                supported = usage.supported.map { String(describing: $0) }
-                            } else {
-                                supported = [preferred]
-                            }
+                            let supported = usage.supported.map { String(describing: $0) }
                             let isGPUorANE = preferred.localizedCaseInsensitiveContains("gpu")
                                 || preferred.localizedCaseInsensitiveContains("neural")
                             if !isGPUorANE { allGPUOrANE = false }
                             placements.append(CoreMLDevicePlacement(
-                                opName: op.opType,
+                                opName: op.operatorName,
                                 supportedDevices: supported,
                                 preferredDevice: preferred
                             ))

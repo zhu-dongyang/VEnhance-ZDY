@@ -149,9 +149,9 @@ final class ProcessingPipeline {
             if config.enableSuperResolution, let srOption {
                 try processor.ensureSR(option: srOption)
                 if config.pipelineOrder == .srThenRife {
-                    let srPrev = previousSR ?? processor.superResolve(
+                    let srPrev = previousSR ?? (try processor.superResolve(
                         frame: prev, width: reader.decodedWidth, height: reader.decodedHeight,
-                        config: config).data
+                        config: config).data)
                     let srNext = try processor.superResolve(
                         frame: next, width: reader.decodedWidth, height: reader.decodedHeight,
                         config: config)
