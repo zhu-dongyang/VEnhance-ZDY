@@ -1,8 +1,21 @@
 name: Build iOS IPA
 
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
     inputs:
+      runner_label:
+        description: "macOS runner (Intel queues are usually much shorter)"
+        required: true
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26-intel
       model_set:
         description: "Model bundle size"
         required: true
@@ -30,7 +43,10 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    # macos-15 is arm64 (M1, 3 CPU / 7 GB) and frequently hits a 15-minute
+    # queue cap -> cancelled before any step runs. Intel runners have 4 CPU /
+    # 14 GB and much shorter queues; iOS arm64 cross-compilation works fine.
+    runs-on: ${{ github.event.inputs.runner_label || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - name: Checkout
