@@ -73,6 +73,8 @@ targets:
           - "-lc++"
           - "-lMoltenVK"
           - "-framework ncnn"
+          - "-framework glslang"
+          - "-framework openmp"
           - "-framework Metal"
           - "-framework MetalPerformanceShaders"
           - "-framework AVFoundation"
