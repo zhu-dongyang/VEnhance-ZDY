@@ -172,7 +172,9 @@ jobs:
         run: |
           IPA="$RUNNER_TEMP/export/$SCHEME.ipa"
           test -f "$IPA" || { echo "IPA not produced"; exit 1; }
-          cp "$IPA" "$RUNNER_TEMP/export/$RELEASE_ASSET"
+          # 导出的文件名本来就是 VEnhance-ZDY.ipa，与 RELEASE_ASSET 保持一致，
+          # 这样 releases/download/<tag>/VEnhance-ZDY.ipa 永远可直接点击下载。
+          test "$(basename "$IPA")" = "$RELEASE_ASSET" || cp "$IPA" "$RUNNER_TEMP/export/$RELEASE_ASSET"
           NOTES="App: VEnhance ZDY / com.venhance.zdy.app
           Bundle: core 模型集 / unsigned（供全能签重签名）
           Size: ${IPA_SIZE_MB} MiB
