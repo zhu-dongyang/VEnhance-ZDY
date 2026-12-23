@@ -58,7 +58,7 @@ struct HomeView: View {
                 }
                 .padding()
             }
-            .navigationTitle("VEnhance-ZDY")
+            .navigationTitle("VEnhance ZDY")
             .fileImporter(isPresented: $showFileImporter,
                           allowedContentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie],
                           allowsMultipleSelection: false) { result in

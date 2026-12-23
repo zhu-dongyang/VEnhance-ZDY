@@ -57,6 +57,7 @@ targets:
       base:
         PRODUCT_NAME: VEnhance-ZDY
         PRODUCT_BUNDLE_IDENTIFIER: com.venhance.zdy.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: VEnhance-ZDY/App/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: VEnhance-ZDY/Native/VEnhance-ZDY-Bridging-Header.h
         HEADER_SEARCH_PATHS:

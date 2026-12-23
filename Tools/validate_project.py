@@ -17,6 +17,8 @@ REQUIRED = [
     "LICENSES.md",
     "VEnhance-ZDY/App/VEnhanceZDYApp.swift",
     "VEnhance-ZDY/App/Info.plist",
+    "VEnhance-ZDY/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json",
+    "VEnhance-ZDY/Resources/Assets.xcassets/AppIcon.appiconset/Icon-1024.png",
     "VEnhance-ZDY/Native/VEnhance-ZDY-Bridging-Header.h",
     "VEnhance-ZDY/Native/NCVulkanEngine.h",
     "VEnhance-ZDY/Native/NCVulkanEngine.mm",
@@ -53,6 +55,9 @@ def main() -> int:
                 p.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 errors.append(f"not UTF-8: {p.relative_to(ROOT)}")
+
+    if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in (ROOT / "project.yml").read_text(encoding="utf-8"):
+        errors.append("project.yml missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon")
 
     vendor = ROOT / "Vendor"
     ncnn_bin = vendor / "ncnn" / "ncnn.framework" / "Versions" / "A" / "ncnn"

@@ -34,6 +34,7 @@ def main() -> int:
         critical = [
             app + "VEnhance-ZDY",
             app + "Info.plist",
+            app + "Assets.car",  # compiled asset catalog containing AppIcon
         ]
         # Xcode may name the compiled Metal library default.metallib or Anime4K.metallib.
         has_metallib = (app + "default.metallib" in names) or (app + "Anime4K.metallib" in names)

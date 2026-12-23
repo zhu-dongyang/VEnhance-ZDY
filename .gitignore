@@ -19,6 +19,9 @@ VEnhance-ZDY/Resources/Models/
 *.mlpackage
 *.mlmodelc
 
+# Generated icon source (AppIcon.appiconset is committed)
+Tools/icon_source/
+
 # Python
 __pycache__/
 *.pyc
