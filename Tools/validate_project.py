@@ -56,8 +56,11 @@ def main() -> int:
             except UnicodeDecodeError:
                 errors.append(f"not UTF-8: {p.relative_to(ROOT)}")
 
-    if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in (ROOT / "project.yml").read_text(encoding="utf-8"):
+    spec = (ROOT / "project.yml").read_text(encoding="utf-8")
+    if "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon" not in spec:
         errors.append("project.yml missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon")
+    if "Vendor/MoltenVK/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64" not in spec:
+        errors.append("project.yml LIBRARY_SEARCH_PATHS points at a non-existent MoltenVK.xcframework location")
 
     vendor = ROOT / "Vendor"
     ncnn_bin = vendor / "ncnn" / "ncnn.framework" / "Versions" / "A" / "ncnn"

@@ -67,7 +67,7 @@ targets:
         FRAMEWORK_SEARCH_PATHS:
           - "$(SRCROOT)/Vendor/ncnn"
         LIBRARY_SEARCH_PATHS:
-          - "$(SRCROOT)/Vendor/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64"
+          - "$(SRCROOT)/Vendor/MoltenVK/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64"
         OTHER_LDFLAGS:
           - "-ObjC"
           - "-lc++"
