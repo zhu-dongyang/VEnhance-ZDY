@@ -60,10 +60,6 @@ final class MainViewModel: ObservableObject {
 
     func startProcessing() {
         guard let url = selectedURL, !isProcessing else { return }
-        guard AuthorizationService.shared.isAuthorized else {
-            errorMessage = AuthorizationService.shared.denialMessage
-            return
-        }
         if !vulkanAvailable {
             errorMessage = "GPU 不可用，拒绝在 CPU 上执行 AI 推理。"
             return
@@ -107,10 +103,6 @@ final class MainViewModel: ObservableObject {
 
     func runBenchmark(width: Int = 256, height: Int = 144, iterations: Int = 5) async {
         guard vulkanAvailable, !isBenchmarking else { return }
-        guard AuthorizationService.shared.isAuthorized else {
-            errorMessage = AuthorizationService.shared.denialMessage
-            return
-        }
         isBenchmarking = true
         defer { isBenchmarking = false }
         let processor = FrameProcessor(modelRoot: ModelManager.shared.root)

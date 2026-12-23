@@ -80,6 +80,7 @@ final class ProcessingPipeline {
             height: outHeight,
             transform: reader.sourceTransform,
             hasAudio: config.preserveAudio && info.hasAudio,
+            audioFormatHint: reader.audioFormatHint,
             estimatedBitrate: estimatedBitrate
         )
         try writer.start()
@@ -283,7 +284,7 @@ final class ProcessingPipeline {
             backend: counters.backend,
             thermalText: finalSample.thermalText,
             fileSizeBytes: fileSize,
-            note: audioBuffers.isEmpty ? "无音频轨道或音频透传不可用" : "已保留原始音频"
+            note: audioBuffers.isEmpty || !writer.hasAudioInput ? "无音频轨道或音频透传不可用" : "已保留原始音频"
         )
     }
 }

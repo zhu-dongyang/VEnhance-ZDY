@@ -2,7 +2,6 @@ import SwiftUI
 
 struct BenchmarkView: View {
     @EnvironmentObject var vm: MainViewModel
-    @EnvironmentObject var auth: AuthorizationService
     @State private var width = 256
     @State private var height = 144
     @State private var iterations = 5
@@ -50,12 +49,7 @@ struct BenchmarkView: View {
                                 .background(.cyan.opacity(0.18), in: RoundedRectangle(cornerRadius: 14))
                         }
                         .buttonStyle(.plain)
-                        .disabled(vm.isBenchmarking || !vm.vulkanAvailable || !auth.isAuthorized)
-                        if !auth.isAuthorized {
-                            Text("设备未授权：请先在「处理」页完成白名单校验并点「刷新授权」。")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
+                        .disabled(vm.isBenchmarking || !vm.vulkanAvailable)
                     }
                     .padding(16)
                     .background(card, in: RoundedRectangle(cornerRadius: 18))

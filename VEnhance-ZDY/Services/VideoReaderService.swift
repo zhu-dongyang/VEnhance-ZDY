@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreMedia
 import CoreVideo
 
 final class VideoReaderService {
@@ -12,6 +13,10 @@ final class VideoReaderService {
     let decodedWidth: Int
     let decodedHeight: Int
     let sourceTransform: CGAffineTransform
+    /// 源音频格式描述。音频透传（outputSettings = nil）写入 mp4 时必须在
+    /// AVAssetWriterInput 初始化时提供 sourceFormatHint，否则 addInput: 会抛
+    /// NSInvalidArgumentException 导致进程直接崩溃。
+    let audioFormatHint: CMFormatDescription?
 
     init(asset: AVAsset) throws {
         let tracks = try asset.tracks(withMediaType: .video)
@@ -34,11 +39,17 @@ final class VideoReaderService {
         reader.add(videoOutput)
 
         if let audioTrack = asset.tracks(withMediaType: .audio).first {
+            if let raw = audioTrack.formatDescriptions.first {
+                audioFormatHint = (raw as! CMFormatDescription)
+            } else {
+                audioFormatHint = nil
+            }
             // Pass compressed audio through when possible.
             audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
             audioOutput?.alwaysCopiesSampleData = false
             if let ao = audioOutput { reader.add(ao) }
         } else {
+            audioFormatHint = nil
             audioOutput = nil
         }
     }

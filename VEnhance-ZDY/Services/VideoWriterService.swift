@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreMedia
 import CoreVideo
 
 final class VideoWriterService {
@@ -14,8 +15,11 @@ final class VideoWriterService {
     let width: Int
     let height: Int
 
+    var hasAudioInput: Bool { audioInput != nil }
+
     init(outputURL: URL, width: Int, height: Int, transform: CGAffineTransform,
-         hasAudio: Bool, estimatedBitrate: Int) throws {
+         hasAudio: Bool, audioFormatHint: CMFormatDescription?,
+         estimatedBitrate: Int) throws {
         self.outputURL = outputURL
         self.width = width
         self.height = height
@@ -36,6 +40,11 @@ final class VideoWriterService {
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.transform = transform
         videoInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput) else {
+            throw NSError(domain: "VEnhance-ZDY", code: 301,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "当前分辨率 \(width)×\(height) 不被 H.264/MP4 编码器支持（宽高需为偶数）"])
+        }
         writer.add(videoInput)
 
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -47,10 +56,35 @@ final class VideoWriterService {
             ]
         )
 
+        // 音频输入：
+        // 1) 优先透传原始压缩音频，但必须带 sourceFormatHint（否则 addInput: 直接抛异常崩溃）；
+        // 2) 源格式与 mp4 不兼容（canAdd 为 false）时回退到 AAC 重编码；
+        // 3) 都不行则丢弃音轨，仅输出视频，避免异常终止。
         if hasAudio {
-            audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
-            audioInput?.expectsMediaDataInRealTime = false
-            if let ai = audioInput { writer.add(ai) }
+            var chosen: AVAssetWriterInput?
+            if let hint = audioFormatHint {
+                let pass = AVAssetWriterInput(mediaType: .audio, outputSettings: nil,
+                                              sourceFormatHint: hint)
+                pass.expectsMediaDataInRealTime = false
+                if writer.canAdd(pass) { chosen = pass }
+            }
+            if chosen == nil {
+                let aacSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 44_100,
+                    AVNumberOfChannelsKey: 2,
+                    AVEncoderBitRateKey: 128_000
+                ]
+                let encoded = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+                encoded.expectsMediaDataInRealTime = false
+                if writer.canAdd(encoded) { chosen = encoded }
+            }
+            if let chosen {
+                writer.add(chosen)
+                audioInput = chosen
+            } else {
+                audioInput = nil
+            }
         } else {
             audioInput = nil
         }
@@ -78,11 +112,21 @@ final class VideoWriterService {
     func appendAudio(_ buffers: [CMSampleBuffer]) {
         guard let audioInput, audioPassthroughFailed == false else { return }
         for buffer in buffers {
-            if audioInput.isReadyForMoreMediaData {
-                if !audioInput.append(buffer) {
-                    audioPassthroughFailed = true
-                    break
-                }
+            // 视频轨已写完，音频输入通常在短暂等待后就会 ready；
+            // 给有限的等待机会，避免直接丢弃整段音频。
+            var waited = 0
+            while !audioInput.isReadyForMoreMediaData && waited < 400
+                    && writer.status == .writing {
+                Thread.sleep(forTimeInterval: 0.005)
+                waited += 1
+            }
+            guard audioInput.isReadyForMoreMediaData else {
+                audioPassthroughFailed = true
+                break
+            }
+            if !audioInput.append(buffer) {
+                audioPassthroughFailed = true
+                break
             }
         }
     }
