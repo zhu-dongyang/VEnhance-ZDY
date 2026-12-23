@@ -145,8 +145,8 @@ jobs:
           unzip -l "$IPA" > ipa_contents.txt
           echo "--- Model files in IPA ---"
           grep -E '\.bin|\.param|\.glsl' ipa_contents.txt | head -40
-          echo "--- Metal library ---"
-          grep -E '\.metallib' ipa_contents.txt || true
+          echo "--- Metal library / asset catalog ---"
+          grep -E '\.metallib|Assets\.car|Assets\.xcassets' ipa_contents.txt || true
           python3 Tools/verify_ipa.py "$IPA" --set "$MODEL_SET"
           echo "IPA_SIZE_MB=$(python3 -c "import os;print(round(os.path.getsize('$IPA')/1048576,2))")" >> "$GITHUB_ENV"
 

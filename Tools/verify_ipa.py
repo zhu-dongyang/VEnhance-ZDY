@@ -18,11 +18,15 @@ def main() -> int:
     manifest = json.loads((ROOT / "Tools" / "model_manifest.json").read_text(encoding="utf-8"))
     with zipfile.ZipFile(args.ipa) as z:
         names = set(z.namelist())
-        prefix = next((n for n in names if "/Payload/VEnhance-ZDY.app/" in n), None)
-        if not prefix:
-            print("FATAL: Payload/VEnhance-ZDY.app not found", file=sys.stderr)
-            return 1
-        app = prefix.split("/Payload/VEnhance-ZDY.app/")[0] + "/Payload/VEnhance-ZDY.app/"
+        # A manually zipped IPA stores entries as "Payload/App.app/..."; Xcode's
+        # -exportArchive may prefix them. Accept both forms.
+        app = "Payload/VEnhance-ZDY.app/"
+        if not any(n.startswith(app) for n in names):
+            match = next((n for n in names if "/Payload/VEnhance-ZDY.app/" in n), None)
+            if not match:
+                print("FATAL: Payload/VEnhance-ZDY.app not found", file=sys.stderr)
+                return 1
+            app = match.split("/Payload/VEnhance-ZDY.app/")[0] + "/Payload/VEnhance-ZDY.app/"
 
         missing = []
         for item in manifest["sets"][args.set]:
@@ -34,13 +38,16 @@ def main() -> int:
         critical = [
             app + "VEnhance-ZDY",
             app + "Info.plist",
-            app + "Assets.car",  # compiled asset catalog containing AppIcon
         ]
         # Xcode may name the compiled Metal library default.metallib or Anime4K.metallib.
         has_metallib = (app + "default.metallib" in names) or (app + "Anime4K.metallib" in names)
+        has_assets = (app + "Assets.car" in names) or any(
+            n.startswith(app + "Assets.xcassets/") for n in names)
         missing_frameworks = [c for c in critical if c not in names]
         if not has_metallib:
             missing_frameworks.append("default.metallib or Anime4K.metallib")
+        if not has_assets:
+            missing_frameworks.append("Assets.car (compiled AppIcon catalog)")
 
         print(f"IPA: {args.ipa} ({args.ipa.stat().st_size / 1048576:.2f} MiB)")
         print(f"Checked model set '{args.set}': {len(manifest['sets'][args.set])} files")
