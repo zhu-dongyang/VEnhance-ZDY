@@ -4,6 +4,16 @@
 
 目标设备：iPhone 15 Pro / A17 Pro（iOS 17+）。App 显示名 `VEnhance ZDY`，Bundle Identifier `com.venhance.zdy.app`；图标资源位于 `VEnhance-ZDY/Resources/Assets.xcassets/AppIcon.appiconset/`（可用 `Tools/build_appicon.py` 从源图重新生成）。
 
+## ⬇️ 点击下载 IPA
+
+**👉 [点击直接下载 `VEnhance-ZDY.ipa`](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY.ipa)**（约 20.5 MiB · core 模型集 · unsigned，免登录）
+
+[![Download IPA](https://img.shields.io/badge/Download-VEnhance--ZDY.ipa-2ea44f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY.ipa)
+
+- 链接固定指向 [`latest-build` Release](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/tag/latest-build)：`main` 分支每次编译成功后，工作流会自动把最新 IPA 覆盖上传到该 Release，下载地址永远不变。
+- 下载后需用 **全能签** 等工具重签名，再安装到 iPhone，步骤见 [构建与安装说明](docs/构建与安装说明.md)。
+- 需要 `balanced` / `all` 模型集时，请在 [Actions](https://github.com/zhu-dongyang/VEnhance-ZDY/actions) 手动触发 **Build iOS IPA** 并从 Artifacts 下载（不会覆盖上面的 core 安装包）。
+
 ## 技术路线（GPU 优先）
 
 | 模块 | 实现 |
@@ -52,7 +62,7 @@ python3 Tools/validate_project.py
 2. 在 Actions 中运行 **Build iOS IPA**，选择：
    - `model_set`: `core`（约 40–55 MiB IPA，最适合全能签）/ `balanced`（约 110–125 MiB）/ `all`（全量模型，约 600 MiB，不建议全能签）
    - `signing_mode`: `unsigned`（**推荐，直接供全能签重签名**）或 `certificate`（需在 Secrets 配置 `CERTIFICATE_P12_BASE64`、`CERTIFICATE_PASSWORD`、`PROVISIONING_PROFILE_BASE64`、`KEYCHAIN_PASSWORD`）
-3. 从 Artifacts 下载 IPA。Workflow 会自动校验包内是否包含所需模型、主可执行文件、`Assets.car`（App 图标）与编译后的 Metal 库；`ncnn` / `glslang` / `openmp` / `MoltenVK` 为静态链接，不会单独出现在 `Frameworks/`。Runner 默认 `macos-15-intel`（可在 `runner_label` 输入中切换）。
+3. 从 Artifacts 下载 IPA，或直接使用上方「点击下载 IPA」的固定链接（`core` + `unsigned` 的成功构建会自动发布到 `latest-build` Release）。Workflow 会自动校验包内是否包含所需模型、主可执行文件、`Assets.car`（App 图标）与编译后的 Metal 库；`ncnn` / `glslang` / `openmp` / `MoltenVK` 为静态链接，不会单独出现在 `Frameworks/`。Runner 默认 `macos-15-intel`（可在 `runner_label` 输入中切换）。
 
 详细的全能签安装步骤见 `docs/构建与安装说明.md`。
 

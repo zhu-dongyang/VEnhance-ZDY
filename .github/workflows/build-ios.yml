@@ -40,6 +40,12 @@ env:
   MODEL_SET: ${{ github.event.inputs.model_set || 'core' }}
   SIGNING_MODE: ${{ github.event.inputs.signing_mode || 'unsigned' }}
   SCHEME: VEnhance-ZDY
+  # 固定 tag 的滚动 Release：README 里的下载链接永远指向这个 tag 下的同名资产
+  RELEASE_TAG: latest-build
+  RELEASE_ASSET: VEnhance-ZDY.ipa
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -156,3 +162,32 @@ jobs:
           name: VEnhance-ZDY-${{ env.MODEL_SET }}-${{ env.SIGNING_MODE }}
           path: ${{ runner.temp }}/export/VEnhance-ZDY.ipa
           if-no-files-found: error
+
+      - name: Publish rolling release (click-to-download IPA)
+        # 仅把推荐配置（core + unsigned）发布到固定 tag 的 Release，
+        # 这样 README 里的下载链接始终指向最新可用的 IPA。
+        if: success() && env.SIGNING_MODE == 'unsigned' && env.MODEL_SET == 'core'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IPA="$RUNNER_TEMP/export/$SCHEME.ipa"
+          test -f "$IPA" || { echo "IPA not produced"; exit 1; }
+          cp "$IPA" "$RUNNER_TEMP/export/$RELEASE_ASSET"
+          NOTES="App: VEnhance ZDY / com.venhance.zdy.app
+          Bundle: core 模型集 / unsigned（供全能签重签名）
+          Size: ${IPA_SIZE_MB} MiB
+          Commit: ${GITHUB_SHA}
+          Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          下载后请用全能签等工具重签名，再安装到 iPhone。详见 README 与 docs/构建与安装说明.md。"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/export/$RELEASE_ASSET" --clobber
+            gh release edit "$RELEASE_TAG" --notes "$NOTES" --latest
+          else
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/export/$RELEASE_ASSET" \
+              --target "$GITHUB_SHA" \
+              --title "VEnhance ZDY · 最新构建 IPA（core / unsigned）" \
+              --notes "$NOTES" \
+              --latest
+          fi
+          echo "Download URL: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/${RELEASE_ASSET}"
