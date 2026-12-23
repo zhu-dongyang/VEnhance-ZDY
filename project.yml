@@ -1,0 +1,101 @@
+name: VEnhance-ZDY
+options:
+  bundleIdPrefix: com.venhance
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+  grouping: "directory"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CLANG_ENABLE_MODULES: YES
+    CLANG_ENABLE_OBJC_ARC: YES
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LIBRARY: "libc++"
+    ENABLE_STRICT_OBJC_MSGSEND: YES
+    GCC_NO_COMMON_BLOCKS: YES
+    GCC_WARN_UNDECLARED_SELECTOR: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    SDKROOT: iphoneos
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_BITCODE: NO
+    ONLY_ACTIVE_ARCH: NO
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: "arm64"
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      GCC_OPTIMIZATION_LEVEL: "0"
+      DEBUG_INFORMATION_FORMAT: dwarf
+      ENABLE_TESTABILITY: YES
+      MTL_FAST_MATH: NO
+    Release:
+      SWIFT_COMPILATION_MODE: wholemodule
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      GCC_OPTIMIZATION_LEVEL: "s"
+      DEBUG_INFORMATION_FORMAT: "dwarf-with-dsym"
+      ENABLE_NS_ASSERTIONS: NO
+      VALIDATE_PRODUCT: YES
+      MTL_FAST_MATH: YES
+      DEAD_CODE_STRIPPING: YES
+
+targets:
+  VEnhance-ZDY:
+    type: application
+    platform: iOS
+    sources:
+      - path: VEnhance-ZDY
+        excludes:
+          - "Resources/Models/**"
+        optional: true
+      - path: VEnhance-ZDY/Resources/Models
+        optional: true
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: VEnhance-ZDY
+        PRODUCT_BUNDLE_IDENTIFIER: com.venhance.zdy.app
+        INFOPLIST_FILE: VEnhance-ZDY/App/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: VEnhance-ZDY/Native/VEnhance-ZDY-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/ncnn/ncnn.framework/Versions/A/Headers"
+          - "$(SRCROOT)/Vendor/MoltenVK/MoltenVK/MoltenVK/include"
+          - "$(SRCROOT)/VEnhance-ZDY/Native"
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/ncnn"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64"
+        OTHER_LDFLAGS:
+          - "-ObjC"
+          - "-lc++"
+          - "-lMoltenVK"
+          - "-framework ncnn"
+          - "-framework Metal"
+          - "-framework MetalPerformanceShaders"
+          - "-framework AVFoundation"
+          - "-framework CoreMedia"
+          - "-framework CoreVideo"
+          - "-framework CoreML"
+          - "-framework IOSurface"
+          - "-framework Photos"
+          - "-framework UIKit"
+        OTHER_CPLUSPLUSFLAGS:
+          - "-std=c++17"
+          - "-fno-exceptions"
+          - "-fno-rtti"
+        OTHER_CFLAGS:
+          - "-fno-exceptions"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        PROVISIONING_PROFILE_SPECIFIER: ""
+        CODE_SIGN_IDENTITY: "iPhone Distribution"
+        SUPPORTS_MACCATALYST: NO
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "iPhone Developer"
+          CODE_SIGN_STYLE: Automatic
+        Release:
+          CODE_SIGN_IDENTITY: "iPhone Distribution"
+          CODE_SIGN_STYLE: Manual

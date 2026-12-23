@@ -1,0 +1,31 @@
+# Xcode / build
+DerivedData/
+build/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.app
+*.dSYM.zip
+
+# Downloaded binary dependencies (fetched by Tools/fetch_vendor.py)
+Vendor/
+Tools/vendor/
+
+# Downloaded model weights (fetched by Tools/fetch_models.py)
+VEnhance-ZDY/Resources/Models/
+*.bin
+*.param
+*.mlmodel
+*.mlpackage
+*.mlmodelc
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets
+*.p12
+*.mobileprovision
+*.p8
+.env

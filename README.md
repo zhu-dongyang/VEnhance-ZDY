@@ -1,0 +1,67 @@
+# VEnhance-ZDY · 本地 AI 视频增强 App
+
+原生 Swift + Objective-C++ + Metal 实现，参考 Video2X 的开源算法与模型，但**不复制 Video2X 的 C++ 源码或 AGPL 资产**。所有视频处理在 iPhone 本地完成，不联网、不上传、不调用任何第三方 AI API。
+
+目标设备：iPhone 15 Pro / A17 Pro（iOS 17+）。
+
+## 技术路线（GPU 优先）
+
+| 模块 | 实现 |
+|---|---|
+| 推理引擎 | **ncnn 20261020 iOS Vulkan + MoltenVK v1.4.2 → Metal Compute**（含 iOS Metal threadgroup 修复） |
+| RIFE v4.26 | 5 次 flownet 推理的 4 轮光流迭代 + 最终合成；自定义 `rife.Warp` 双线性 warp 算子（CPU + SPIR-V/Metal） |
+| Real-ESRGAN / Real-CUGAN | ncnn Vulkan 分块推理（prepadding + 动态 tile + feather 重叠融合 + 可选 8 方向 TTA） |
+| Anime4K 风格增强 | 独立编写的 Metal Compute Shader（MSL），非 GLSL 直译 |
+| 视频管线 | AVAssetReader / AVAssetWriter + CMTime 精确时间戳 + 音频透传 |
+| 可选评估 | Core ML `.mlmodelc` + `MLComputePlan` 设备分配校验（不假定 GPU 参与） |
+
+**重要**：阶段一分析已确认 ncnn 没有原生 Metal 后端，iOS GPU 路径是 `ncnn Vulkan → MoltenVK → Metal`。所有 GPU 参与结论必须由 Metal System Trace / `MLComputePlan` 真机实测确认，不凭配置推断。
+
+## 目录结构
+
+```
+VEnhance-ZDY/
+├── App/                  SwiftUI 入口与 Info.plist
+├── Views/                首页、模型选择、处理进度、导出、GPU 基准、许可
+├── ViewModels/           状态与任务编排
+├── Models/               配置、视频元信息、基准结果
+├── Services/             导入、解码、编码、Core ML 校验
+├── Core/                 管线、帧处理、模型管理、热/内存监控
+├── Native/               ObjC++ ncnn 桥接、rife.Warp 自定义层、Metal Bridge
+│   └── Shaders/          Anime4K.metal（独立 MSL）
+└── Resources/Models/     由 Tools/fetch_models.py 下载（不入库）
+Tools/                    模型/依赖下载、Core ML 转换、工程与 IPA 校验
+.github/workflows/        macOS Runner 云端编译与 IPA 导出
+scripts/                  签名导出选项
+阶段一_Video2X源码分析与iOS兼容性报告.md
+```
+
+## 本地准备（仅下载与校验，Windows/macOS 均可运行）
+
+```bash
+python3 Tools/fetch_vendor.py                 # 下载 ncnn iOS Vulkan + MoltenVK（已固定版本）
+python3 Tools/fetch_models.py --set core      # 17.47 MiB 核心模型集
+python3 Tools/fetch_models.py --set balanced  # 94.73 MiB 高画质模型集（可选）
+python3 Tools/fetch_models.py --set balanced --verify
+python3 Tools/validate_project.py
+```
+
+## 云端编译 IPA
+
+1. 将本目录推送到 GitHub 仓库。
+2. 在 Actions 中运行 **Build iOS IPA**，选择：
+   - `model_set`: `core`（约 40–55 MiB IPA，最适合全能签）/ `balanced`（约 110–125 MiB）/ `all`（全量模型，约 600 MiB，不建议全能签）
+   - `signing_mode`: `unsigned`（**推荐，直接供全能签重签名**）或 `certificate`（需在 Secrets 配置 `CERTIFICATE_P12_BASE64`、`CERTIFICATE_PASSWORD`、`PROVISIONING_PROFILE_BASE64`、`KEYCHAIN_PASSWORD`）
+3. 从 Artifacts 下载 IPA。Workflow 会自动校验包内是否包含所需模型、`ncnn.framework`、`glslang.framework`、`openmp.framework` 与 `Anime4K.metallib`。
+
+详细的全能签安装步骤见 `docs/构建与安装说明.md`。
+
+## 阶段状态与真实性声明
+
+- **阶段一（已完成）**：Video2X 6.4.0 源码、模型版本、权重来源、许可证与 iOS 兼容性分析，见 `阶段一_Video2X源码分析与iOS兼容性报告.md`。
+- **本次交付**：完整工程源码、真实推理实现、模型/依赖获取工具链、云端编译配置与真机基准界面。
+- **尚未执行**：Xcode 编译与 iPhone 15 Pro 真机运行（当前开发环境为 Windows，无 Xcode / 真机）。**不存在任何模拟推理或虚构的 GPU 耗时数据**；App 内「GPU 基准」页输出的所有数字均来自真机实际调用。
+
+## 许可证
+
+见 `LICENSES.md` 与 App 内「许可」页。特别注意 Real-CUGAN 权重未随上游提供独立授权文件，商业分发前需向作者确认。

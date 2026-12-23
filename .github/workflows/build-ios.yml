@@ -1,0 +1,137 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_set:
+        description: "Model bundle size"
+        required: true
+        default: "core"
+        type: choice
+        options:
+          - core
+          - balanced
+          - all
+      signing_mode:
+        description: "Signing mode (unsigned is ready for 全能签 re-signing)"
+        required: true
+        default: "unsigned"
+        type: choice
+        options:
+          - unsigned
+          - certificate
+  push:
+    branches: [main, master]
+
+env:
+  MODEL_SET: ${{ github.event.inputs.model_set || 'core' }}
+  SIGNING_MODE: ${{ github.event.inputs.signing_mode || 'unsigned' }}
+  SCHEME: VEnhance-ZDY
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch vendored ncnn + MoltenVK
+        run: python3 Tools/fetch_vendor.py
+
+      - name: Fetch model weights (${{ env.MODEL_SET }})
+        run: |
+          python3 Tools/fetch_models.py --set "$MODEL_SET" --workers 6
+          python3 Tools/fetch_models.py --set "$MODEL_SET" --verify
+          du -sh VEnhance-ZDY/Resources/Models
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Import signing certificate (optional)
+        if: env.SIGNING_MODE == 'certificate'
+        env:
+          CERT_P12_BASE64: ${{ secrets.CERTIFICATE_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.CERTIFICATE_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          test -n "$CERT_P12_BASE64" || { echo "Missing CERTIFICATE_P12_BASE64 secret"; exit 1; }
+          test -n "$PROFILE_BASE64" || { echo "Missing PROVISIONING_PROFILE_BASE64 secret"; exit 1; }
+          echo "$CERT_P12_BASE64" | base64 --decode > certificate.p12
+          echo "$PROFILE_BASE64" | base64 --decode > profile.mobileprovision
+          KEYCHAIN_PATH="$RUNNER_TEMP/venhance-zdy.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import certificate.p12 -k "$KEYCHAIN_PATH" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user)
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< \
+            "$(security cms -D -i profile.mobileprovision)")
+          cp profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+
+      - name: Archive
+        run: |
+          if [ "$SIGNING_MODE" = "certificate" ]; then
+            xcodebuild -scheme "$SCHEME" -configuration Release \
+              -sdk iphoneos -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
+              CODE_SIGN_STYLE=Manual \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+              clean archive
+          else
+            xcodebuild -scheme "$SCHEME" -configuration Release \
+              -sdk iphoneos -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO clean archive
+          fi
+
+      - name: Export IPA
+        run: |
+          if [ "$SIGNING_MODE" = "certificate" ]; then
+            cp scripts/ExportOptions-signed.plist "$RUNNER_TEMP/ExportOptions.plist"
+            sed -i '' "s/PROFILE_UUID_PLACEHOLDER/$PROFILE_UUID/" "$RUNNER_TEMP/ExportOptions.plist"
+          else
+            cp scripts/ExportOptions-unsigned.plist "$RUNNER_TEMP/ExportOptions.plist"
+          fi
+          if [ "$SIGNING_MODE" = "unsigned" ]; then
+            # ad-hoc signing produces an IPA that 全能签 can re-sign directly;
+            # do NOT pass CODE_SIGNING_ALLOWED=NO to -exportArchive.
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
+              -exportPath "$RUNNER_TEMP/export" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          else
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/VEnhance-ZDY.xcarchive" \
+              -exportPath "$RUNNER_TEMP/export" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          fi
+          ls -lh "$RUNNER_TEMP/export"
+
+      - name: Verify IPA contents (models + licenses)
+        run: |
+          IPA="$RUNNER_TEMP/export/VEnhance-ZDY.ipa"
+          test -f "$IPA" || { echo "IPA not produced"; exit 1; }
+          unzip -l "$IPA" > ipa_contents.txt
+          echo "--- Model files in IPA ---"
+          grep -E '\.bin|\.param|\.glsl' ipa_contents.txt | head -40
+          echo "--- Metal library ---"
+          grep -E '\.metallib' ipa_contents.txt || true
+          python3 Tools/verify_ipa.py "$IPA" --set "$MODEL_SET"
+          echo "IPA_SIZE_MB=$(python3 -c "import os;print(round(os.path.getsize('$IPA')/1048576,2))")" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VEnhance-ZDY-${{ env.MODEL_SET }}-${{ env.SIGNING_MODE }}
+          path: ${{ runner.temp }}/export/VEnhance-ZDY.ipa
+          if-no-files-found: error
