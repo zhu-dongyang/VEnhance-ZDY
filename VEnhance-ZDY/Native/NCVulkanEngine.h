@@ -3,10 +3,10 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, NCModelKind) {
-    NCModelKindNone = 0,
-    NCModelKindRIFE = 1,
-    NCModelKindRealESRGAN = 2,
-    NCModelKindRealCUGAN = 3,
+    NCModelKindNone NS_SWIFT_NAME(none) = 0,
+    NCModelKindRIFE NS_SWIFT_NAME(rife) = 1,
+    NCModelKindRealESRGAN NS_SWIFT_NAME(realESRGAN) = 2,
+    NCModelKindRealCUGAN NS_SWIFT_NAME(realCUGAN) = 3,
 };
 
 @interface NCInferenceResult : NSObject

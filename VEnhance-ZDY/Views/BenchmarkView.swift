@@ -121,5 +121,5 @@ struct BenchmarkView: View {
         }
     }
 
-    private var card: some View { Color(red: 0.07, green: 0.10, blue: 0.16) }
+    private var card: Color { Color(red: 0.07, green: 0.10, blue: 0.16) }
 }

@@ -277,7 +277,7 @@ struct HomeView: View {
         .disabled(!vm.vulkanAvailable || vm.isProcessing)
     }
 
-    private var cardBackground: some View {
+    private var cardBackground: Color {
         Color(red: 0.07, green: 0.10, blue: 0.16)
     }
 

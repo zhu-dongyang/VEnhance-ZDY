@@ -62,7 +62,7 @@ final class ProcessingPipeline {
         let outHeight = reader.decodedHeight * srScale
         let multiplier = config.enableInterpolation ? config.fpsMultiplier : 1
         let outputFPS = info.fps * Double(multiplier)
-        let outputTimescale = max(1, Int((outputFPS * 1000.0).rounded()))
+        let outputTimescale = CMTimeScale(max(1, Int32((outputFPS * 1000.0).rounded())))
         let estimatedOutputFrames = config.enableInterpolation
             ? max(1, (info.estimatedFrameCount - 1) * multiplier + 1)
             : info.estimatedFrameCount
@@ -149,9 +149,9 @@ final class ProcessingPipeline {
             if config.enableSuperResolution, let srOption {
                 try processor.ensureSR(option: srOption)
                 if config.pipelineOrder == .srThenRife {
-                    let srPrev = previousSR ?? (try processor.superResolve(
+                    let srPrev = try previousSR ?? processor.superResolve(
                         frame: prev, width: reader.decodedWidth, height: reader.decodedHeight,
-                        config: config).data)
+                        config: config).data
                     let srNext = try processor.superResolve(
                         frame: next, width: reader.decodedWidth, height: reader.decodedHeight,
                         config: config)

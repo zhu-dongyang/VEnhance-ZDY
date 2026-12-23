@@ -42,21 +42,19 @@ final class FrameProcessor {
         // ncnn::Net is not thread-safe; this engine holds one active model at a time.
         // When both interpolation and SR are enabled, we load the SR model first and
         // switch to RIFE only for interpolation calls via explicit reloadTokens.
-        if config.enableSuperResolution, let opt = ModelManager.shared.option(for: config.srModelID) {
-            var error: NSError?
-            let ok = opt.engine == .realESRGAN
-                ? engine.loadRealESRGAN(withRelativePath: opt.relativePath, error: &error)
-                : engine.loadRealCUGAN(withRelativePath: opt.relativePath, error: &error)
-            if !ok {
-                throw error ?? NSError(domain: "VEnhance-ZDY", code: 401,
-                    userInfo: [NSLocalizedDescriptionKey: "超分模型加载失败"])
+        do {
+            if config.enableSuperResolution, let opt = ModelManager.shared.option(for: config.srModelID) {
+                if opt.engine == .realESRGAN {
+                    try engine.loadRealESRGAN(withRelativePath: opt.relativePath)
+                } else {
+                    try engine.loadRealCUGAN(withRelativePath: opt.relativePath)
+                }
+            } else if config.enableInterpolation {
+                try engine.loadRIFE(withName: config.rifeModel)
             }
-        } else if config.enableInterpolation {
-            var error: NSError?
-            if !engine.loadRIFE(withName: config.rifeModel, error: &error) {
-                throw error ?? NSError(domain: "VEnhance-ZDY", code: 402,
-                    userInfo: [NSLocalizedDescriptionKey: "RIFE 模型加载失败"])
-            }
+        } catch {
+            throw NSError(domain: "VEnhance-ZDY", code: 401,
+                userInfo: [NSLocalizedDescriptionKey: "模型加载失败: \(error.localizedDescription)"])
         }
         loadedKey = key
     }
@@ -64,10 +62,11 @@ final class FrameProcessor {
     func ensureRIFE(modelName: String) throws {
         lock.lock(); defer { lock.unlock() }
         if engine.loadedKind == .rife && engine.loadedModelName == modelName { return }
-        var error: NSError?
-        guard engine.loadRIFE(withName: modelName, error: &error) else {
-            throw error ?? NSError(domain: "VEnhance-ZDY", code: 403,
-                userInfo: [NSLocalizedDescriptionKey: "RIFE 模型加载失败"])
+        do {
+            try engine.loadRIFE(withName: modelName)
+        } catch {
+            throw NSError(domain: "VEnhance-ZDY", code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "RIFE 模型加载失败: \(error.localizedDescription)"])
         }
     }
 
@@ -75,13 +74,15 @@ final class FrameProcessor {
         lock.lock(); defer { lock.unlock() }
         let expectedKind: NCModelKind = option.engine == .realESRGAN ? .realESRGAN : .realCUGAN
         if engine.loadedKind == expectedKind && engine.loadedModelName == option.relativePath { return }
-        var error: NSError?
-        let ok = option.engine == .realESRGAN
-            ? engine.loadRealESRGAN(withRelativePath: option.relativePath, error: &error)
-            : engine.loadRealCUGAN(withRelativePath: option.relativePath, error: &error)
-        guard ok else {
-            throw error ?? NSError(domain: "VEnhance-ZDY", code: 404,
-                userInfo: [NSLocalizedDescriptionKey: "超分模型加载失败"])
+        do {
+            if option.engine == .realESRGAN {
+                try engine.loadRealESRGAN(withRelativePath: option.relativePath)
+            } else {
+                try engine.loadRealCUGAN(withRelativePath: option.relativePath)
+            }
+        } catch {
+            throw NSError(domain: "VEnhance-ZDY", code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "超分模型加载失败: \(error.localizedDescription)"])
         }
     }
 

@@ -22,7 +22,6 @@ final class VideoWriterService {
         try? FileManager.default.removeItem(at: outputURL)
 
         writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-        writer.transform = transform
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -35,6 +34,7 @@ final class VideoWriterService {
             ]
         ]
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoInput.transform = transform
         videoInput.expectsMediaDataInRealTime = false
         writer.add(videoInput)
 
