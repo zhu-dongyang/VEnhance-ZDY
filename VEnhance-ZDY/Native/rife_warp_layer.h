@@ -29,7 +29,9 @@ private:
     ncnn::Pipeline* pipeline_warp;
 };
 
-DEFINE_LAYER_CREATOR(RIFEWarp)
+// Defined once in rife_warp_layer.cpp (DEFINE_LAYER_CREATOR in a header would
+// emit a non-inline function into every translation unit that includes it).
+::ncnn::Layer* RIFEWarp_layer_creator(void* userdata);
 
 } // namespace venhance_zdy
 

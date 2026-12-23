@@ -7,6 +7,8 @@
 
 namespace venhance_zdy {
 
+DEFINE_LAYER_CREATOR(RIFEWarp)
+
 // ncnn's compile_spirv_module injects the shader compatibility preamble
 // (sfp / afp / buffer_ld1 / buffer_st1) and GLSL specialization macros.
 static const char* kWarpShader = R"GLSL(
