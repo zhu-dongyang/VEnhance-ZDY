@@ -27,10 +27,11 @@ final class VideoWriterService {
     /// 把 AVFoundation 的真实失败原因透传到界面，而不是笼统的「视频编码写入失败」。
     var failureReason: String? {
         if let error = writer.error {
-            var parts = [error.localizedDescription]
-            if let reason = error.localizedFailureReason { parts.append(reason) }
-            if let suggestion = error.localizedRecoverySuggestion { parts.append(suggestion) }
-            if let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError {
+            let nsError = error as NSError
+            var parts = [nsError.localizedDescription]
+            if let reason = nsError.localizedFailureReason { parts.append(reason) }
+            if let suggestion = nsError.localizedRecoverySuggestion { parts.append(suggestion) }
+            if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
                 parts.append("(\(underlying.domain) \(underlying.code))")
             }
             return parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
