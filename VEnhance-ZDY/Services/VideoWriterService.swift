@@ -2,17 +2,20 @@ import Foundation
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import Accelerate
 
 final class VideoWriterService {
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let audioInput: AVAssetWriterInput?
+    private let videoCodec: AVVideoCodecType
     private var started = false
 
     private var audioFailed = false
     private var pendingAudio: [CMSampleBuffer] = []
     private var audioAppendedCount = 0
+    private var lastFailure: String?
 
     let outputURL: URL
     let width: Int
@@ -21,8 +24,21 @@ final class VideoWriterService {
     var hasAudioInput: Bool { audioInput != nil }
     /// 是否真的写入了至少一个音频采样（用于结果说明，避免误报“已保留原始音频”）。
     var audioWasWritten: Bool { audioAppendedCount > 0 }
+    /// 把 AVFoundation 的真实失败原因透传到界面，而不是笼统的「视频编码写入失败」。
+    var failureReason: String? {
+        if let error = writer.error {
+            var parts = [error.localizedDescription]
+            if let reason = error.localizedFailureReason { parts.append(reason) }
+            if let suggestion = error.localizedRecoverySuggestion { parts.append(suggestion) }
+            if let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError {
+                parts.append("(\(underlying.domain) \(underlying.code))")
+            }
+            return parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return lastFailure
+    }
 
-    init(outputURL: URL, width: Int, height: Int, transform: CGAffineTransform,
+    init(outputURL: URL, width: Int, height: Int, fps: Double, transform: CGAffineTransform,
          hasAudio: Bool, audioFormatHint: CMFormatDescription?,
          estimatedBitrate: Int) throws {
         self.outputURL = outputURL
@@ -32,24 +48,46 @@ final class VideoWriterService {
 
         writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
 
-        let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: estimatedBitrate,
-                AVVideoMaxKeyFrameIntervalKey: 60,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+        // 4K / 高帧率下 H.264 硬件编码器会超出 H.264 level 的宏块速率上限，
+        // 报 AVFoundationErrorDomain -11800「The operation could not be completed」。
+        // A17 Pro 的 HEVC 硬件编码器覆盖 4K60，优先在高规格时使用 HEVC。
+        let preferHEVC = (width * height > 1920 * 1080) || fps > 60.0
+        let codecOrder: [AVVideoCodecType] = preferHEVC ? [.hevc, .h264] : [.h264, .hevc]
+        let bitrate = min(40_000_000, max(4_000_000, estimatedBitrate))
+        var chosenInput: AVAssetWriterInput?
+        var chosenCodec: AVVideoCodecType = .h264
+
+        for codec in codecOrder {
+            var props: [String: Any] = [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoMaxKeyFrameIntervalKey: 60
             ]
-        ]
-        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        videoInput.transform = transform
-        videoInput.expectsMediaDataInRealTime = false
-        guard writer.canAdd(videoInput) else {
+            if codec == .h264 {
+                // 使用 Auto Level，让系统按分辨率与帧率自动选择可达的最高 level。
+                props[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+            }
+            let settings: [String: Any] = [
+                AVVideoCodecKey: codec,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: props
+            ]
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            input.transform = transform
+            input.expectsMediaDataInRealTime = false
+            if writer.canAdd(input) {
+                chosenInput = input
+                chosenCodec = codec
+                break
+            }
+        }
+        guard let videoInput = chosenInput else {
             throw NSError(domain: "VEnhance-ZDY", code: 301,
                 userInfo: [NSLocalizedDescriptionKey:
-                    "当前分辨率 \(width)×\(height) 不被 H.264/MP4 编码器支持（宽高需为偶数）"])
+                    "当前分辨率 \(width)×\(height) @ \(String(format: "%.1f", fps)) fps 不被设备编码器支持（宽高需为偶数）"])
         }
+        self.videoInput = videoInput
+        self.videoCodec = chosenCodec
         writer.add(videoInput)
 
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -95,6 +133,8 @@ final class VideoWriterService {
         }
     }
 
+    var codecDescription: String { videoCodec == .hevc ? "HEVC" : "H.264" }
+
     func start() throws {
         guard !started else { return }
         guard writer.startWriting() else {
@@ -106,18 +146,41 @@ final class VideoWriterService {
     }
 
     func appendFrame(_ bgra: Data, at time: CMTime) -> Bool {
-        guard bgra.count >= width * height * 4 else { return false }
+        guard bgra.count >= width * height * 4 else {
+            lastFailure = "帧数据尺寸不足（\(bgra.count) < \(width * height * 4)）"
+            return false
+        }
+        if writer.status == .failed {
+            lastFailure = failureReason
+            return false
+        }
+        guard writer.status == .writing else {
+            lastFailure = "编码器状态异常（status=\(writer.status.rawValue)）"
+            return false
+        }
         // 离线写入时编码器可能短暂未就绪（尤其 4K 高码率），有界等待而不是立刻失败。
         var waited = 0
-        while !videoInput.isReadyForMoreMediaData && waited < 400 && writer.status == .writing {
+        while !videoInput.isReadyForMoreMediaData && waited < 200 && writer.status == .writing {
             Thread.sleep(forTimeInterval: 0.005)
             waited += 1
         }
-        guard videoInput.isReadyForMoreMediaData else { return false }
-        guard let pb = VideoWriterService.pixelBuffer(from: bgra, width: width, height: height) else {
+        guard writer.status == .writing else {
+            lastFailure = failureReason
             return false
         }
-        return adaptor.append(pb, withPresentationTime: time)
+        guard videoInput.isReadyForMoreMediaData else {
+            lastFailure = "编码器持续忙碌，无法接收新帧（\(codecDescription) \(width)×\(height)）"
+            return false
+        }
+        guard let pb = VideoWriterService.pixelBuffer(from: bgra, width: width, height: height) else {
+            lastFailure = "像素缓冲创建失败"
+            return false
+        }
+        let ok = adaptor.append(pb, withPresentationTime: time)
+        if !ok {
+            lastFailure = failureReason ?? "编码器拒绝写入该帧（分辨率/码率/帧率超出设备能力）"
+        }
+        return ok
     }
 
     /// 画面处理过程中增量喂入音频：能写的立刻写，暂时写不进去的留在队列里，
@@ -206,5 +269,33 @@ final class VideoWriterService {
             }
         }
         return pixelBuffer
+    }
+
+    /// 当 AI 推理输出大于设备编码器上限时，用 vImage 高质量重采样缩放到安全尺寸。
+    static func resizeBGRA(_ bgra: Data, fromWidth: Int, fromHeight: Int,
+                           toWidth: Int, toHeight: Int) -> Data? {
+        if fromWidth == toWidth && fromHeight == toHeight { return bgra }
+        guard bgra.count >= fromWidth * fromHeight * 4 else { return nil }
+        let srcRowBytes = fromWidth * 4
+        let dstRowBytes = toWidth * 4
+        let byteCount = dstRowBytes * toHeight
+        let dstData = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
+        defer { dstData.deallocate() }
+
+        let ok = bgra.withUnsafeBytes { raw -> Bool in
+            guard let srcBase = raw.baseAddress else { return false }
+            var srcBuffer = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: srcBase),
+                                          height: vImagePixelCount(fromHeight),
+                                          width: vImagePixelCount(fromWidth),
+                                          rowBytes: srcRowBytes)
+            var dstBuffer = vImage_Buffer(data: dstData,
+                                          height: vImagePixelCount(toHeight),
+                                          width: vImagePixelCount(toWidth),
+                                          rowBytes: dstRowBytes)
+            return vImageScale_ARGB8888(&srcBuffer, &dstBuffer, nil,
+                                        vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+        }
+        guard ok else { return nil }
+        return Data(bytes: dstData, count: byteCount)
     }
 }

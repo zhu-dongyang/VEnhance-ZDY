@@ -39,9 +39,7 @@ final class FrameProcessor {
         let key = parts.joined(separator: "|")
         if key == loadedKey { return }
 
-        // ncnn::Net is not thread-safe; this engine holds one active model at a time.
-        // When both interpolation and SR are enabled, we load the SR model first and
-        // switch to RIFE only for interpolation calls via explicit reloadTokens.
+        // 引擎内部为 RIFE 与 SR 各常驻一份 ncnn::Net，可同时加载，无需逐帧切换重载。
         do {
             if config.enableSuperResolution, let opt = ModelManager.shared.option(for: config.srModelID) {
                 if opt.engine == .realESRGAN {
@@ -49,7 +47,8 @@ final class FrameProcessor {
                 } else {
                     try engine.loadRealCUGAN(withRelativePath: opt.relativePath)
                 }
-            } else if config.enableInterpolation {
+            }
+            if config.enableInterpolation {
                 try engine.loadRIFE(withName: config.rifeModel)
             }
         } catch {
@@ -61,7 +60,7 @@ final class FrameProcessor {
 
     func ensureRIFE(modelName: String) throws {
         lock.lock(); defer { lock.unlock() }
-        if engine.loadedKind == .rife && engine.loadedModelName == modelName { return }
+        // 已加载时引擎内部直接返回，不会再重建网络或读取权重。
         do {
             try engine.loadRIFE(withName: modelName)
         } catch {
@@ -72,8 +71,6 @@ final class FrameProcessor {
 
     func ensureSR(option: ModelOption) throws {
         lock.lock(); defer { lock.unlock() }
-        let expectedKind: NCModelKind = option.engine == .realESRGAN ? .realESRGAN : .realCUGAN
-        if engine.loadedKind == expectedKind && engine.loadedModelName == option.relativePath { return }
         do {
             if option.engine == .realESRGAN {
                 try engine.loadRealESRGAN(withRelativePath: option.relativePath)

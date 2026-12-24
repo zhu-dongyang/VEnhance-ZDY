@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 static ncnn::PipelineCache* g_pipelineCache = nullptr;
@@ -224,26 +225,17 @@ static ncnn::Mat inverseTransformRGB(const ncnn::Mat& src, Dihedral t)
     return transformRGB(src, inverseMap[t]);
 }
 
-static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd,
-                            const ncnn::Mat& input, const char* inName, const char* outName,
-                            int& inferenceCalls)
-{
-    ncnn::VkMat inGpu = uploadRGB(input, ctx, cmd);
-    ncnn::VkMat outGpu;
-    {
-        ncnn::Extractor ex = net.create_extractor();
-        ctx.apply(ex);
-        int rc = ex.input(inName, inGpu);
-        if (rc != 0) return ncnn::Mat();
-        rc = ex.extract(outName, outGpu, cmd);
-        if (rc != 0) return ncnn::Mat();
-    }
-    ++inferenceCalls;
-    ncnn::Mat result = downloadRGB(outGpu, ctx, cmd);
-    cmd.submit_and_wait();
-    cmd.reset();
-    return result;
-}
+// 两类网络各自常驻一份 ncnn::Net：补帧 + 超分组合设计时无需逐帧重载权重与重建 pipeline。
+struct NetSlot {
+    std::unique_ptr<ncnn::Net> net;
+    std::string name;
+    NCModelKind kind = NCModelKindNone;
+    std::string inputBlob;
+    std::string outputBlob;
+    int scale = 1;
+    int prepadding = 0;
+    int rifePad = 0;
+};
 
 } // namespace
 
@@ -252,14 +244,10 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
 
 @implementation NCVulkanEngine {
     NSString* _modelRoot;
-    std::unique_ptr<ncnn::Net> _net;
+    NetSlot _rifeSlot;
+    NetSlot _srSlot;
     NCModelKind _loadedKind;
     NSString* _loadedModelName;
-    std::string _inputBlob;
-    std::string _outputBlob;
-    int _scale;
-    int _prepadding;
-    int _rifePad;
 }
 
 + (BOOL)isVulkanAvailable
@@ -316,22 +304,19 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
         _modelRoot = [modelRoot copy];
         _loadedKind = NCModelKindNone;
         _loadedModelName = @"";
-        _scale = 1;
-        _prepadding = 0;
-        _rifePad = 0;
     }
     return self;
 }
 
 - (void)dealloc
 {
-    _net.reset();
+    // NetSlot 中的 unique_ptr 会自动释放两份 ncnn::Net。
 }
 
 - (NCModelKind)loadedKind { return _loadedKind; }
 - (NSString *)loadedModelName { return _loadedModelName; }
 
-- (BOOL)configureNetWithError:(NSError **)error
+- (BOOL)configureNet:(std::unique_ptr<ncnn::Net>&)net error:(NSError **)error
 {
     if (![NCVulkanEngine isVulkanAvailable])
     {
@@ -344,10 +329,10 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
             g_pipelineCache = new ncnn::PipelineCache(ncnn::get_gpu_device(0));
     }
 
-    _net.reset(new ncnn::Net());
-    _net->opt = makeGPUOption();
-    _net->set_vulkan_device(0);
-    _net->register_custom_layer("rife.Warp", venhance_zdy::RIFEWarp_layer_creator);
+    net.reset(new ncnn::Net());
+    net->opt = makeGPUOption();
+    net->set_vulkan_device(0);
+    net->register_custom_layer("rife.Warp", venhance_zdy::RIFEWarp_layer_creator);
     return YES;
 }
 
@@ -361,75 +346,95 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
             userInfo:@{NSLocalizedDescriptionKey: @"仅支持 RIFE v4 系列单网络模型"}];
         return NO;
     }
-    if (![self configureNetWithError:error])
+    // 已常驻则直接返回，避免补帧/超分组合时逐帧重载权重。
+    if (_rifeSlot.net && _rifeSlot.kind == NCModelKindRIFE && _rifeSlot.name == name)
+        return YES;
+    if (![self configureNet:_rifeSlot.net error:error])
         return NO;
 
     NSString* dir = [_modelRoot stringByAppendingPathComponent:[@"rife/" stringByAppendingString:modelName]];
     NSString* param = [dir stringByAppendingPathComponent:@"flownet.param"];
     NSString* bin = [dir stringByAppendingPathComponent:@"flownet.bin"];
-    if (_net->load_param([param fileSystemRepresentation]) != 0 ||
-        _net->load_model([bin fileSystemRepresentation]) != 0)
+    if (_rifeSlot.net->load_param([param fileSystemRepresentation]) != 0 ||
+        _rifeSlot.net->load_model([bin fileSystemRepresentation]) != 0)
     {
         if (error) *error = [NSError errorWithDomain:@"VEnhance-ZDY" code:102
             userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"RIFE 模型加载失败: %@", modelName]}];
-        _net.reset();
+        _rifeSlot.net.reset();
+        _rifeSlot.name.clear();
         return NO;
     }
+    _rifeSlot.name = name;
+    _rifeSlot.kind = NCModelKindRIFE;
+    _rifeSlot.rifePad = pad;
+    _rifeSlot.inputBlob = "in0";
+    _rifeSlot.outputBlob = "out0";
     _loadedKind = NCModelKindRIFE;
     _loadedModelName = [modelName copy];
-    _rifePad = pad;
-    _inputBlob = "in0";
-    _outputBlob = "out0";
     return YES;
 }
 
 - (BOOL)loadRealESRGANWithRelativePath:(NSString *)relativePath error:(NSError **)error
 {
-    if (![self configureNetWithError:error])
-        return NO;
-    NSString* base = [_modelRoot stringByAppendingPathComponent:@"realesrgan"];
     NSString* stem = [relativePath stringByDeletingPathExtension];
+    std::string stemKey = stem.UTF8String;
+    if (_srSlot.net && _srSlot.kind == NCModelKindRealESRGAN && _srSlot.name == stemKey)
+        return YES;
+    if (![self configureNet:_srSlot.net error:error])
+        return NO;
+
+    NSString* base = [_modelRoot stringByAppendingPathComponent:@"realesrgan"];
     NSString* param = [base stringByAppendingPathComponent:[stem stringByAppendingString:@".param"]];
     NSString* bin = [base stringByAppendingPathComponent:[stem stringByAppendingString:@".bin"]];
-    if (_net->load_param([param fileSystemRepresentation]) != 0 ||
-        _net->load_model([bin fileSystemRepresentation]) != 0)
+    if (_srSlot.net->load_param([param fileSystemRepresentation]) != 0 ||
+        _srSlot.net->load_model([bin fileSystemRepresentation]) != 0)
     {
         if (error) *error = [NSError errorWithDomain:@"VEnhance-ZDY" code:103
             userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Real-ESRGAN 模型加载失败: %@", relativePath]}];
-        _net.reset();
+        _srSlot.net.reset();
+        _srSlot.name.clear();
         return NO;
     }
+    _srSlot.name = stemKey;
+    _srSlot.kind = NCModelKindRealESRGAN;
+    _srSlot.scale = parseScale(stem.UTF8String);
+    _srSlot.prepadding = 10;
+    _srSlot.inputBlob = "data";
+    _srSlot.outputBlob = "output";
     _loadedKind = NCModelKindRealESRGAN;
     _loadedModelName = [stem copy];
-    _scale = parseScale(stem.UTF8String);
-    _prepadding = 10;
-    _inputBlob = "data";
-    _outputBlob = "output";
     return YES;
 }
 
 - (BOOL)loadRealCUGANWithRelativePath:(NSString *)relativePath error:(NSError **)error
 {
-    if (![self configureNetWithError:error])
+    std::string relKey = relativePath.UTF8String;
+    if (_srSlot.net && _srSlot.kind == NCModelKindRealCUGAN && _srSlot.name == relKey)
+        return YES;
+    if (![self configureNet:_srSlot.net error:error])
         return NO;
+
     NSString* param = [_modelRoot stringByAppendingPathComponent:
         [[@"realcugan/" stringByAppendingString:relativePath] stringByAppendingString:@".param"]];
     NSString* bin = [_modelRoot stringByAppendingPathComponent:
         [[@"realcugan/" stringByAppendingString:relativePath] stringByAppendingString:@".bin"]];
-    if (_net->load_param([param fileSystemRepresentation]) != 0 ||
-        _net->load_model([bin fileSystemRepresentation]) != 0)
+    if (_srSlot.net->load_param([param fileSystemRepresentation]) != 0 ||
+        _srSlot.net->load_model([bin fileSystemRepresentation]) != 0)
     {
         if (error) *error = [NSError errorWithDomain:@"VEnhance-ZDY" code:104
             userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Real-CUGAN 模型加载失败: %@", relativePath]}];
-        _net.reset();
+        _srSlot.net.reset();
+        _srSlot.name.clear();
         return NO;
     }
+    _srSlot.name = relKey;
+    _srSlot.kind = NCModelKindRealCUGAN;
+    _srSlot.scale = parseScale(relativePath.lastPathComponent.UTF8String);
+    _srSlot.prepadding = cuganPrepadding(_srSlot.scale);
+    _srSlot.inputBlob = "in0";
+    _srSlot.outputBlob = "out0";
     _loadedKind = NCModelKindRealCUGAN;
     _loadedModelName = [relativePath copy];
-    _scale = parseScale(relativePath.lastPathComponent.UTF8String);
-    _prepadding = cuganPrepadding(_scale);
-    _inputBlob = "in0";
-    _outputBlob = "out0";
     return YES;
 }
 
@@ -446,7 +451,7 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     res.usedGPU = [NCVulkanEngine isVulkanAvailable];
     if (result) *result = res;
 
-    if (_loadedKind != NCModelKindRIFE || !_net || width <= 0 || height <= 0 ||
+    if (_rifeSlot.kind != NCModelKindRIFE || !_rifeSlot.net || width <= 0 || height <= 0 ||
         frameA.length < (NSUInteger)width * height * 4 ||
         frameB.length < (NSUInteger)width * height * 4)
     {
@@ -455,11 +460,11 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     }
 
     const auto start = Clock::now();
-    VkContext ctx(*_net);
+    VkContext ctx(*_rifeSlot.net);
     ncnn::VkCompute cmd(ctx.vkdev);
 
-    const int paddedW = alignUp(width, _rifePad);
-    const int paddedH = alignUp(height, _rifePad);
+    const int paddedW = alignUp(width, _rifeSlot.rifePad);
+    const int paddedH = alignUp(height, _rifeSlot.rifePad);
     ncnn::Mat in0 = padRGB(bgraToRGBFloat((const uint8_t*)frameA.bytes, width, height),
                            0, paddedH - height, 0, paddedW - width);
     ncnn::Mat in1 = padRGB(bgraToRGBFloat((const uint8_t*)frameB.bytes, width, height),
@@ -467,20 +472,18 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     ncnn::Mat timestepMap(paddedW, paddedH, 1);
     timestepMap.fill(timestep);
 
+    // 上传、推理、下载录制进同一个 VkCompute，只做一次 GPU 同步。
     ncnn::VkMat in0Gpu = uploadRGB(in0, ctx, cmd);
     ncnn::VkMat in1Gpu = uploadRGB(in1, ctx, cmd);
     ncnn::VkMat tsGpu = uploadRGB(timestepMap, ctx, cmd);
-    cmd.submit_and_wait();
-    cmd.reset();
 
     // RIFE v4.26 / v4.25-lite 的 flownet.param 是单次前向网络：
     // 输入 in0 / in1（RGB float 0..1）与 in2（与画面同尺寸的 1 通道 timestep 常量图），
-    // 直接输出 out0；图中不存在 flow0..flow3 这些可提取的 blob（那套 5 次迭代只用于
-    // TTA 分支的其它模型版本）。这里单次提取 out0。
+    // 直接输出 out0；图中不存在 flow0..flow3 这些可提取的 blob。
     int calls = 0;
     ncnn::VkMat outPaddedGpu;
     {
-        ncnn::Extractor ex = _net->create_extractor();
+        ncnn::Extractor ex = _rifeSlot.net->create_extractor();
         ctx.apply(ex);
         if (ex.input("in0", in0Gpu) != 0 || ex.input("in1", in1Gpu) != 0 || ex.input("in2", tsGpu) != 0)
         {
@@ -523,28 +526,33 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     res.usedGPU = [NCVulkanEngine isVulkanAvailable];
     if (result) *result = res;
 
-    if ((_loadedKind != NCModelKindRealESRGAN && _loadedKind != NCModelKindRealCUGAN) ||
-        !_net || width <= 0 || height <= 0 ||
+    if ((_srSlot.kind != NCModelKindRealESRGAN && _srSlot.kind != NCModelKindRealCUGAN) ||
+        !_srSlot.net || width <= 0 || height <= 0 ||
         frame.length < (NSUInteger)width * height * 4)
     {
         res.errorMessage = @"超分模型未加载或输入尺寸无效";
         return nil;
     }
 
-    const int effectiveScale = scale > 0 ? scale : _scale;
-    if (effectiveScale != _scale)
+    const int effectiveScale = scale > 0 ? scale : _srSlot.scale;
+    if (effectiveScale != _srSlot.scale)
     {
-        res.errorMessage = [NSString stringWithFormat:@"模型倍率为 %dx，不能按 %dx 输出", _scale, effectiveScale];
+        res.errorMessage = [NSString stringWithFormat:@"模型倍率为 %dx，不能按 %dx 输出", _srSlot.scale, effectiveScale];
         return nil;
     }
 
     const auto start = Clock::now();
-    VkContext ctx(*_net);
+    VkContext ctx(*_srSlot.net);
     ncnn::VkCompute cmd(ctx.vkdev);
 
-    const int prepad = _prepadding;
-    const int alignReq = (_loadedKind == NCModelKindRealCUGAN && (effectiveScale == 1 || effectiveScale == 3)) ? 4 : 2;
-    const int tile = tileSize > 0 ? tileSize : std::max(width, height);
+    const int prepad = _srSlot.prepadding;
+    const int alignReq = (_srSlot.kind == NCModelKindRealCUGAN && (effectiveScale == 1 || effectiveScale == 3)) ? 4 : 2;
+    // 单个 tile 的输入面积上限：即使外部传入 0（整帧）或超大值，也强制分块，
+    // 避免 MoltenVK/ncnn 一次性分配数百 MB 特征图造成 GPU OOM 闪退。
+    int tile = tileSize > 0 ? tileSize : std::max(width, height);
+    const long long maxTileArea = 200LL * 200LL;
+    if ((long long)tile * tile > maxTileArea) tile = 200;
+    tile = std::max(32, tile);
     const int outW = width * effectiveScale;
     const int outH = height * effectiveScale;
 
@@ -558,77 +566,153 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     int calls = 0;
     int tileCount = 0;
     const int directions = tta ? 8 : 1;
+    const float inv = 1.0f / directions;
 
+    struct TileGeom {
+        int x0, y0, tileW, tileH, padL, padT, inW, inH, outTileW, outTileH;
+    };
+    std::vector<TileGeom> tiles;
     for (int y0 = 0; y0 < height; y0 += tile)
     {
         const int y1 = std::min(y0 + tile, height);
         for (int x0 = 0; x0 < width; x0 += tile)
         {
             const int x1 = std::min(x0 + tile, width);
-            const int tileW = x1 - x0;
-            const int tileH = y1 - y0;
-            const int padL = prepad;
-            const int padT = prepad;
-            const int padR = prepad + ((alignReq - ((tileW + 2 * prepad) % alignReq)) % alignReq);
-            const int padB = prepad + ((alignReq - ((tileH + 2 * prepad) % alignReq)) % alignReq);
-            const int inW = tileW + padL + padR;
-            const int inH = tileH + padT + padB;
-            const int outTileW = tileW * effectiveScale;
-            const int outTileH = tileH * effectiveScale;
+            TileGeom g;
+            g.x0 = x0; g.y0 = y0;
+            g.tileW = x1 - x0; g.tileH = y1 - y0;
+            g.padL = prepad; g.padT = prepad;
+            g.padR = prepad + ((alignReq - ((g.tileW + 2 * prepad) % alignReq)) % alignReq);
+            g.padB = prepad + ((alignReq - ((g.tileH + 2 * prepad) % alignReq)) % alignReq);
+            g.inW = g.tileW + g.padL + g.padR;
+            g.inH = g.tileH + g.padT + g.padB;
+            g.outTileW = g.tileW * effectiveScale;
+            g.outTileH = g.tileH * effectiveScale;
+            tiles.push_back(g);
+        }
+    }
 
-            std::vector<float> accum((size_t)outTileW * outTileH * 3, 0.f);
+    // 批量录制多个 tile（含其 TTA 方向）到同一个 VkCompute，一次 submit_and_wait
+    // 取代原先「每个 tile 一次同步」，让 GPU 流水线连续执行；用显存预算限制批大小。
+    struct BatchJob {
+        ncnn::Mat inputCPU;
+        ncnn::VkMat inputGPU;
+        ncnn::VkMat outputGPU;
+        ncnn::Mat outputCPU;
+        int tileIndex;
+        int dirIndex;
+    };
+    const int maxBatchTiles = 4;
+    const size_t maxBatchBytes = 48ull * 1024 * 1024;
 
-            for (int ti = 0; ti < directions; ++ti)
+    size_t batchStart = 0;
+    while (batchStart < tiles.size())
+    {
+        size_t batchEnd = batchStart;
+        size_t batchBytes = 0;
+        while (batchEnd < tiles.size() && batchEnd - batchStart < (size_t)maxBatchTiles)
+        {
+            const TileGeom& g = tiles[batchEnd];
+            // 按 fp32 保守估算单 tile 所有方向的中间/输出显存占用
+            const size_t approx = ((size_t)g.inW * g.inH + (size_t)g.outTileW * g.outTileH)
+                                  * 3 * 4 * (size_t)directions;
+            if (batchEnd > batchStart && batchBytes + approx > maxBatchBytes)
+                break;
+            batchBytes += approx;
+            ++batchEnd;
+        }
+
+        std::vector<BatchJob> jobs;
+        jobs.reserve((batchEnd - batchStart) * (size_t)directions);
+        for (size_t ti = batchStart; ti < batchEnd; ++ti)
+        {
+            const TileGeom& g = tiles[ti];
+            const int srcX = globalPad + g.x0 - g.padL;
+            const int srcY = globalPad + g.y0 - g.padT;
+            for (int di = 0; di < directions; ++di)
             {
-                // Origin in fullPadded (which has `globalPad` border around the source frame).
-                const int srcX = globalPad + x0 - padL;
-                const int srcY = globalPad + y0 - padT;
-                ncnn::Mat tileInput(inW, inH, 3);
+                ncnn::Mat tileInput(g.inW, g.inH, 3);
                 for (int c = 0; c < 3; ++c)
                 {
                     const float* sp = fullPadded.channel(c);
                     float* dp = tileInput.channel(c);
-                    for (int ry = 0; ry < inH; ++ry)
-                        memcpy(dp + ry * inW, sp + (srcY + ry) * fullPadded.w + srcX, sizeof(float) * inW);
+                    for (int ry = 0; ry < g.inH; ++ry)
+                        memcpy(dp + ry * g.inW, sp + (srcY + ry) * fullPadded.w + srcX, sizeof(float) * g.inW);
                 }
 
-                ncnn::Mat transformed = tta ? transformRGB(tileInput, static_cast<Dihedral>(ti)) : tileInput;
-                ncnn::Mat inferred = runNetTile(*_net, ctx, cmd, transformed,
-                                                _inputBlob.c_str(), _outputBlob.c_str(), calls);
-                if (inferred.empty())
+                BatchJob job;
+                job.tileIndex = (int)ti;
+                job.dirIndex = di;
+                job.inputCPU = tta ? transformRGB(tileInput, static_cast<Dihedral>(di)) : tileInput;
+                job.inputGPU = uploadRGB(job.inputCPU, ctx, cmd);
                 {
-                    res.errorMessage = @"超分推理失败";
-                    return nil;
+                    ncnn::Extractor ex = _srSlot.net->create_extractor();
+                    ctx.apply(ex);
+                    if (ex.input(_srSlot.inputBlob.c_str(), job.inputGPU) != 0 ||
+                        ex.extract(_srSlot.outputBlob.c_str(), job.outputGPU, cmd) != 0)
+                    {
+                        res.errorMessage = @"超分推理失败";
+                        cmd.reset();
+                        return nil;
+                    }
                 }
-                ncnn::Mat restored = tta ? inverseTransformRGB(inferred, static_cast<Dihedral>(ti)) : inferred;
-
-                // Center crop corresponds to the tile without prepadding.
-                const int offX = padL * effectiveScale;
-                const int offY = padT * effectiveScale;
-                for (int c = 0; c < 3; ++c)
-                {
-                    const float* sp = restored.channel(c);
-                    float* dp = accum.data() + (size_t)c * outTileW * outTileH;
-                    for (int ry = 0; ry < outTileH; ++ry)
-                        memcpy(dp + ry * outTileW,
-                               sp + (offY + ry) * restored.w + offX,
-                               sizeof(float) * outTileW);
-                }
+                ++calls;
+                job.outputCPU = downloadRGB(job.outputGPU, ctx, cmd);
+                jobs.push_back(std::move(job));
             }
+        }
 
-            ncnn::Mat tileRGB(outTileW, outTileH, 3);
-            const float inv = 1.0f / directions;
+        // 整个批次只同步一次；此后 CPU 侧数据已就绪，可安全读取并混合。
+        cmd.submit_and_wait();
+        cmd.reset();
+
+        std::vector<std::vector<float>> accumList(batchEnd - batchStart);
+        for (size_t bi = 0; bi < batchEnd - batchStart; ++bi)
+        {
+            const TileGeom& g = tiles[batchStart + bi];
+            accumList[bi].assign((size_t)g.outTileW * g.outTileH * 3, 0.f);
+        }
+        for (const auto& job : jobs)
+        {
+            const TileGeom& g = tiles[job.tileIndex];
+            if (job.outputCPU.empty())
+            {
+                res.errorMessage = @"超分推理失败";
+                return nil;
+            }
+            ncnn::Mat restored = tta ? inverseTransformRGB(job.outputCPU, static_cast<Dihedral>(job.dirIndex))
+                                     : job.outputCPU;
+            std::vector<float>& accum = accumList[job.tileIndex - batchStart];
+            const int offX = g.padL * effectiveScale;
+            const int offY = g.padT * effectiveScale;
+            for (int c = 0; c < 3; ++c)
+            {
+                const float* sp = restored.channel(c);
+                float* dp = accum.data() + (size_t)c * g.outTileW * g.outTileH;
+                for (int ry = 0; ry < g.outTileH; ++ry)
+                    memcpy(dp + ry * g.outTileW,
+                           sp + (offY + ry) * restored.w + offX,
+                           sizeof(float) * g.outTileW);
+            }
+        }
+        jobs.clear();
+
+        for (size_t bi = 0; bi < batchEnd - batchStart; ++bi)
+        {
+            const TileGeom& geom = tiles[batchStart + bi];
+            const std::vector<float>& accum = accumList[bi];
+            ncnn::Mat tileRGB(geom.outTileW, geom.outTileH, 3);
             for (int c = 0; c < 3; ++c)
             {
                 float* dp = tileRGB.channel(c);
-                const float* ap = accum.data() + (size_t)c * outTileW * outTileH;
-                for (int i = 0; i < outTileW * outTileH; ++i)
+                const float* ap = accum.data() + (size_t)c * geom.outTileW * geom.outTileH;
+                for (int i = 0; i < geom.outTileW * geom.outTileH; ++i)
                     dp[i] = ap[i] * inv;
             }
 
             // Convert to BGRA with feather blend into the output image at (x0*scale, y0*scale)
-            const int ox = x0 * effectiveScale;
-            const int oy = y0 * effectiveScale;
+            const int ox = geom.x0 * effectiveScale;
+            const int oy = geom.y0 * effectiveScale;
             const int tw = tileRGB.w, th = tileRGB.h;
             for (int ry = 0; ry < th; ++ry)
             {
@@ -656,6 +740,7 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
             }
             ++tileCount;
         }
+        batchStart = batchEnd;
     }
 
     res.elapsedMs = msSince(start);
@@ -668,7 +753,7 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
                                               height:(int)height
                                           iterations:(int)iterations
 {
-    if (!_net || width <= 0 || height <= 0 || iterations <= 0)
+    if ((!_rifeSlot.net && !_srSlot.net) || width <= 0 || height <= 0 || iterations <= 0)
         return nil;
     NSMutableArray<NSNumber*>* samples = [NSMutableArray arrayWithCapacity:iterations];
     NSMutableData* frame = [NSMutableData dataWithLength:(NSUInteger)width * height * 4];
@@ -678,11 +763,13 @@ static ncnn::Mat runNetTile(ncnn::Net& net, VkContext& ctx, ncnn::VkCompute& cmd
     {
         NCInferenceResult* res = nil;
         NSData* out = nil;
-        if (_loadedKind == NCModelKindRIFE)
+        if (_loadedKind == NCModelKindRIFE && _rifeSlot.net)
             out = [self interpolateFrameA:frame frameB:frame width:width height:height timestep:0.5f result:&res];
-        else
-            out = [self superResolveBGRA:frame width:width height:height scale:_scale
+        else if (_srSlot.net)
+            out = [self superResolveBGRA:frame width:width height:height scale:_srSlot.scale
                                tileSize:std::min(128, std::max(width, height)) tta:NO result:&res];
+        else
+            return nil;
         if (!out || res.errorMessage)
             return nil;
         [samples addObject:@(res.elapsedMs)];

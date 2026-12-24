@@ -37,7 +37,7 @@ struct ProcessingConfig: Equatable {
     var pipelineOrder: PipelineOrder = .srThenRife
 
     var tta = false
-    var tileSize = 128                    // 0 = process whole frame without tiling
+    var tileSize = 200                    // 0 = 自动（按内存选安全分块）；200 在 A17 Pro 上更少同步次数
     var preserveAudio = true
 
     var modeSummary: String {

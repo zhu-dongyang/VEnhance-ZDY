@@ -214,7 +214,7 @@ struct HomeView: View {
                         Text("Tile 分块")
                         Spacer()
                         Picker("", selection: $vm.config.tileSize) {
-                            Text("整帧").tag(0)
+                            Text("自动").tag(0)
                             Text("64").tag(64)
                             Text("128").tag(128)
                             Text("200").tag(200)
