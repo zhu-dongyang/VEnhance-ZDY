@@ -6,9 +6,9 @@
 
 ## ⬇️ 点击下载 IPA
 
-**👉 [点击直接下载 `VEnhance-ZDY-v1.0.0.ipa`](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY-v1.0.0.ipa)**（约 20.5 MiB · core 模型集 · unsigned，免登录）
+**👉 [点击直接下载 `VEnhance-ZDY-v1.0.1.ipa`](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY-v1.0.1.ipa)**（约 20.5 MiB · core 模型集 · unsigned，免登录）
 
-[![Download IPA](https://img.shields.io/badge/Download-VEnhance--ZDY-v1.0.0.ipa-2ea44f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY-v1.0.0.ipa)
+[![Download IPA](https://img.shields.io/badge/Download-VEnhance--ZDY-v1.0.1.ipa-2ea44f?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/download/latest-build/VEnhance-ZDY-v1.0.1.ipa)
 
 - 链接指向 [`latest-build` Release](https://github.com/zhu-dongyang/VEnhance-ZDY/releases/tag/latest-build)：`main` 分支每次 `core + unsigned` 编译成功后，工作流会把版本号递增（`v1.0.0` → `v1.0.1` …），以 `VEnhance-ZDY-v<版本>.ipa` 上传到该 Release、移除旧版本 IPA，并同步更新本 README 与安装文档里的下载链接（Release 内始终只保留最新一份）。
 - 下载后需用 **全能签** 等工具重签名，再安装到 iPhone，步骤见 [构建与安装说明](docs/构建与安装说明.md)。
