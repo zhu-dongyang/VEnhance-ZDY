@@ -569,7 +569,7 @@ struct NetSlot {
     const float inv = 1.0f / directions;
 
     struct TileGeom {
-        int x0, y0, tileW, tileH, padL, padT, inW, inH, outTileW, outTileH;
+        int x0, y0, tileW, tileH, padL, padT, padR, padB, inW, inH, outTileW, outTileH;
     };
     std::vector<TileGeom> tiles;
     for (int y0 = 0; y0 < height; y0 += tile)
